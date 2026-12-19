@@ -30,15 +30,32 @@ describe('Translation engines & protocol builders', () => {
     );
   });
 
-  it('builds Gemini Live setup payload with NO_INTERRUPTION and audio transcription', () => {
-    const payload = buildGeminiSetupPayload(
+  it('sets the target language and sends only documented fields to the translation model', () => {
+    const build = (targetLanguage: string) => buildGeminiSetupPayload(
       DEFAULT_SETTINGS.geminiLive,
-      DEFAULT_SETTINGS.translation
-    ) as { setup: Record<string, unknown> };
+      { ...DEFAULT_SETTINGS.translation, targetLanguage, glossary: 'KV Cache' }
+    ) as { setup: Record<string, any> };
+    const { setup } = build('zh-CN');
+    expect(setup.model).toBe('models/gemini-4-live-translate');
+    expect(setup.generationConfig.translationConfig).toEqual({
+      targetLanguageCode: 'zh-Hans', echoTargetLanguage: false,
+    });
+    expect(setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName).toBe('Kore');
+    expect(setup.systemInstruction.parts[0].text).toContain('KV Cache');
+    expect(setup.realtimeInputConfig).toBeUndefined();
+    expect(setup.contextWindowCompression).toBeUndefined();
+    expect(build('zh-TW').setup.generationConfig.translationConfig.targetLanguageCode).toBe('zh-Hant');
+    expect(build('ja').setup.generationConfig.translationConfig.targetLanguageCode).toBe('ja');
+  });
 
-    expect(payload.setup.model).toBe(
-      `models/${DEFAULT_SETTINGS.geminiLive.model}`
-    );
+  it('builds a conversational Gemini setup with NO_INTERRUPTION and audio transcription', () => {
+    const payload = buildGeminiSetupPayload(
+      { ...DEFAULT_SETTINGS.geminiLive, model: 'gemini-live-1' },
+      DEFAULT_SETTINGS.translation
+    ) as { setup: Record<string, any> };
+
+    expect(payload.setup.model).toBe('models/gemini-live-1');
+    expect(payload.setup.generationConfig.translationConfig).toBeUndefined();
     expect(payload.setup.realtimeInputConfig).toEqual({
       activityHandling: 'NO_INTERRUPTION',
     });
@@ -126,13 +143,13 @@ describe('Translation engines & protocol builders', () => {
 
   it('builds OpenRouter native-audio streaming request and text-mode request accurately', () => {
     const nativeBody = buildOpenRouterAudioRequestBody(
-      DEFAULT_SETTINGS.openrouterAudio,
+      { ...DEFAULT_SETTINGS.openrouterAudio, model: 'openai/gpt-audio', outputMode: 'native-audio', voice: 'coral' },
       DEFAULT_SETTINGS.translation,
       'AAAA',
       ['上一句译文']
     ) as Record<string, unknown>;
 
-    expect(nativeBody.model).toBe('openai/gpt-audio-mini');
+    expect(nativeBody.model).toBe('openai/gpt-audio');
     expect(nativeBody.modalities).toEqual(['text', 'audio']);
     expect(nativeBody.audio).toEqual({ voice: 'coral', format: 'pcm16' });
     expect(nativeBody.stream).toBe(true);
@@ -140,7 +157,6 @@ describe('Translation engines & protocol builders', () => {
     const textBody = buildOpenRouterAudioRequestBody(
       {
         ...DEFAULT_SETTINGS.openrouterAudio,
-        model: 'google/gemini-2.5-flash',
         outputMode: 'text-browser-tts',
       },
       DEFAULT_SETTINGS.translation,
@@ -148,7 +164,7 @@ describe('Translation engines & protocol builders', () => {
       []
     ) as Record<string, unknown>;
 
-    expect(textBody.model).toBe('google/gemini-2.5-flash');
+    expect(textBody.model).toBe('google/gemini-3.5-flash-lite');
     expect(textBody.modalities).toBeUndefined();
     expect(textBody.stream).toBeUndefined();
   });

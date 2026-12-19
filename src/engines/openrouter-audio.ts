@@ -67,7 +67,7 @@ export function buildOpenRouterAudioRequestBody(
 
   if (config.outputMode === 'native-audio') {
     return {
-      model: config.model.trim() || 'openai/gpt-audio-mini',
+      model: config.model.trim(),
       modalities: ['text', 'audio'],
       audio: {
         voice: config.voice || 'coral',
@@ -79,7 +79,7 @@ export function buildOpenRouterAudioRequestBody(
   }
 
   return {
-    model: config.model.trim() || 'google/gemini-2.5-flash',
+    model: config.model.trim(),
     temperature: 0.25,
     messages,
   };
@@ -125,6 +125,7 @@ export function decodeStreamingPcm16Fragment(
 interface AudioResponse {
   text: string;
   encodedAudio?: ArrayBuffer;
+  audioType?: string;
 }
 
 export async function readOpenRouterStream(
@@ -240,13 +241,20 @@ export async function requestOpenRouter(
   if (json.error) throw new Error(json.error.message || '模型请求失败');
   const text = json.choices?.[0]?.message?.content?.trim() ?? '';
   if (!text || config.outputMode !== 'text-api-tts') return { text };
+  const ttsModel = config.ttsModel.trim();
+  // OpenRouter rejects mp3 for Gemini TTS and rejects wav for every other model.
+  const wavOutput = /^google\/gemini-.*tts/.test(ttsModel);
   const speech = await post('/audio/speech', {
-    model: config.ttsModel.trim() || 'openai/tts-1',
-    voice: config.voice || 'coral',
+    model: ttsModel,
+    voice: config.voice,
     input: text,
-    response_format: 'mp3',
+    response_format: wavOutput ? 'wav' : 'mp3',
   });
-  return { text, encodedAudio: await speech.arrayBuffer() };
+  return {
+    text,
+    encodedAudio: await speech.arrayBuffer(),
+    audioType: wavOutput ? 'audio/wav' : 'audio/mpeg',
+  };
 }
 
 export class OpenRouterAudioEngine extends SegmentedEngine {

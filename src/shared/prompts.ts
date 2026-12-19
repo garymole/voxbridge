@@ -69,6 +69,23 @@ export function buildSimultaneousInterpreterPrompt(
 }
 
 /**
+ * Dedicated live-translation models already interpret. Google documents that they
+ * only follow terminology, register and context hints, so send nothing else.
+ */
+export function buildLiveTranslatePrompt(config: TranslationConfig): string {
+  const dst = getTargetLanguageName(config.targetLanguage);
+  const from = config.sourceLanguage === 'auto'
+    ? '' : ` from ${getSourceLanguageName(config.sourceLanguage)}`;
+  const lines = [
+    `You are translating the soundtrack of a video${from} into ${dst} for live dubbing.`,
+    getStyleGuidance(config.style),
+  ];
+  const glossary = config.glossary.trim();
+  if (glossary) lines.push(``, `DOMAIN CONTEXT / GLOSSARY (respect these terms):`, glossary);
+  return lines.join('\n');
+}
+
+/**
  * System prompt for text-based LLM translation in Cascaded Pipeline mode (ASR -> LLM -> TTS).
  */
 export function buildPipelineTranslationPrompt(

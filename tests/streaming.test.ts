@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeWavFromInt16, int16ToBase64 } from '../src/audio/pcm';
 import { testEngineConnection } from '../src/engines/factory';
 import { OpenRouterAudioEngine, readOpenRouterStream } from '../src/engines/openrouter-audio';
-import { OpenAIPipelineEngine } from '../src/engines/openai-pipeline';
+import { lowLatencyChatOptions, OpenAIPipelineEngine } from '../src/engines/openai-pipeline';
 import type { TranslationEngine } from '../src/engines/types';
 import { DEFAULT_SETTINGS } from '../src/shared/storage';
 
-const config = { ...DEFAULT_SETTINGS.openrouterAudio, apiKey: 'mock' };
+const config = {
+  ...DEFAULT_SETTINGS.openrouterAudio, apiKey: 'mock', model: 'openai/gpt-audio', outputMode: 'native-audio' as const,
+};
 const settings = { ...DEFAULT_SETTINGS, engine: 'openrouter-audio' as const, openrouterAudio: config };
 const frame = (data: string, transcript = '') =>
   'data: ' + JSON.stringify({ choices: [{ delta: { audio: { data, transcript } } }] }) + '\r\n\r\n';
@@ -295,6 +297,55 @@ describe('Ordered capture and playback', () => {
     expect(cb.onPhaseChange).toHaveBeenLastCalledWith('error', expect.stringContaining('decode failed'));
     expect(cb.onSegmentCompleted).not.toHaveBeenCalled();
     await engine.stop();
+  });
+
+  it.each([
+    ['google/gemini-3.8-flash-lite-tts', 'wav', 'audio/wav'],
+    ['x-ai/grok-voice-tts-1.0', 'mp3', 'audio/mpeg'],
+  ])('asks %s for %s, the format OpenRouter accepts for it', async (ttsModel, format, type) => {
+    vi.stubGlobal('OfflineAudioContext', class {
+      decodeAudioData = async () => ({ getChannelData: () => new Float32Array([0.5]) });
+    });
+    request.mockResolvedValueOnce(new Response(encodeWavFromInt16(voice, 16000)))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '早上好' } }] }))
+      .mockResolvedValueOnce(new Response('audio'));
+    const result = await testEngineConnection({
+      ...settings, openrouterAudio: { ...config, outputMode: 'text-api-tts', ttsModel },
+    });
+    expect(String(request.mock.calls[2]?.[0])).toContain('/audio/speech');
+    expect(JSON.parse(String(request.mock.calls[2]?.[1]?.body))).toMatchObject({
+      model: ttsModel, voice: 'Kore', response_format: format,
+    });
+    expect(result).toMatchObject({ ok: true, preview: { type } });
+  });
+
+  it.each([
+    ['gpt-transcribe', 'gpt-6-luna', 'languages[]', 'language', { reasoning_effort: 'none' }],
+    ['whisper-large-v3-turbo', 'deepseek-flash', 'language', 'languages[]', { thinking: { type: 'disabled' } }],
+  ])('sends %s and %s the fields they document', async (asrModel, llmModel, used, unused, options) => {
+    request.mockResolvedValueOnce(Response.json({ text: 'Hello there!' }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '你好！' } }] }));
+    const cb = callbacks();
+    const engine = new OpenAIPipelineEngine(
+      { ...settings.openaiPipeline, apiKey: 'mock', asrModel, llmModel },
+      { ...settings.translation, sourceLanguage: 'en' }, cb
+    );
+    await engine.start();
+    send(engine);
+    await tick();
+    const form = request.mock.calls[0]?.[1]?.body as FormData;
+    expect(form.get('model')).toBe(asrModel);
+    expect(form.get(used)).toBe('en');
+    expect(form.has(unused)).toBe(false);
+    expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toMatchObject({ model: llmModel, ...options });
+    expect(cb.onBrowserTtsOut).toHaveBeenCalledWith('你好！', 'zh-CN', expect.anything());
+    expect(cb.onSegmentCompleted).toHaveBeenCalledOnce();
+    await engine.stop();
+  });
+
+  it('sends no vendor-specific switches to other compatible models', () => {
+    expect(lowLatencyChatOptions('Qwen/Qwen2.5-7B-Instruct')).toEqual({});
+    expect(lowLatencyChatOptions('deepseek-ai/DeepSeek-V3')).toEqual({});
   });
 
   it('aborts a pending ASR before it can submit stale text for translation', async () => {

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "VoxBridge - 视频实时语音同传",
   "short_name": "VoxBridge",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "实时捕获网页视频音频，通过多模态实时大模型或 ASR+LLM+TTS 流水线实现低延迟语音同声传译配音与智能原声闪避。",
   "permissions": [
     "tabCapture",

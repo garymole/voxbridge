@@ -20,6 +20,49 @@ describe('Configuration and endpoint isolation', () => {
     expect(normalizeSettings(legacy).openrouterAudio).toEqual(legacy.openrouterAudio);
   });
 
+  it('replaces retired models on official hosts, once, and leaves gateways alone', () => {
+    const d = DEFAULT_SETTINGS;
+    const old = {
+      ...d, schemaVersion: 3,
+      geminiLive: { ...d.geminiLive, apiKey: 'g', model: 'gemini-2.5-flash-native-audio-preview-12-2025' },
+      openaiRealtime: { ...d.openaiRealtime, model: 'gpt-realtime-mini', protocol: 'beta' as const },
+      openrouterAudio: {
+        ...d.openrouterAudio, model: 'openai/gpt-audio-mini', outputMode: 'native-audio' as const,
+        voice: 'coral', ttsModel: 'openai/tts-1', vadMaxSegmentMs: 2500,
+      },
+      openaiPipeline: {
+        ...d.openaiPipeline, asrModel: 'whisper-1', llmModel: 'deepseek-chat',
+        llmBaseUrl: 'https://api.deepseek.com/v1',
+        ttsProvider: 'openai-api' as const, ttsModel: 'gpt-4o-mini-tts',
+      },
+    };
+    const next = normalizeSettings(old);
+    expect(next.geminiLive).toMatchObject({ apiKey: 'g', model: 'gemini-4-live-translate' });
+    expect(next.openaiRealtime).toMatchObject({ model: 'gpt-realtime-2.1-mini', protocol: 'ga' });
+    expect(next.openrouterAudio).toEqual({ ...d.openrouterAudio, vadMaxSegmentMs: 2500 });
+    expect(next.openaiPipeline).toMatchObject({
+      asrModel: 'gpt-transcribe', llmModel: 'deepseek-flash', ttsProvider: 'browser-speech', ttsModel: '',
+    });
+
+    const custom = structuredClone(old);
+    custom.geminiLive.baseUrl = 'wss://proxy.example';
+    custom.openaiRealtime.baseUrl = custom.openrouterAudio.baseUrl = 'https://proxy.example/v1';
+    custom.openaiPipeline.baseUrl = custom.openaiPipeline.llmBaseUrl = 'https://proxy.example/v1';
+    expect(normalizeSettings(custom)).toEqual({ ...custom, schemaVersion: d.schemaVersion });
+
+    const chosen = { ...old, schemaVersion: d.schemaVersion };
+    expect(normalizeSettings(chosen)).toEqual(chosen);
+  });
+
+  it('asks for a TTS model when the speech endpoint is selected without one', () => {
+    const s = structuredClone(DEFAULT_SETTINGS);
+    s.engine = 'openai-pipeline';
+    s.openaiPipeline.apiKey = 'mock';
+    expect(validateSettingsForStart(s)).toBeNull();
+    s.openaiPipeline.ttsProvider = 'openai-api';
+    expect(validateSettingsForStart(s)).toContain('TTS');
+  });
+
   it('requires separate keys for cross-origin pipeline stages', () => {
     const s = structuredClone(DEFAULT_SETTINGS);
     s.engine = 'openai-pipeline';

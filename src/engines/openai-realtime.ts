@@ -76,7 +76,7 @@ export function buildOpenAIRealtimeSessionUpdate(
             rate: 24000,
           },
           transcription: {
-            model: 'gpt-4o-mini-transcribe',
+            model: 'gpt-transcribe',
           },
           turn_detection: {
             type: 'server_vad',
@@ -109,7 +109,7 @@ interface OpenAIRealtimeEvent {
 
 /**
  * End-to-end Speech-to-Speech engine using OpenAI Realtime API over WebSocket.
- * Supports both GA (`gpt-realtime`) and Beta (`gpt-4o-realtime-preview`) schemas,
+ * Supports the GA schema, and the retired Beta schema for third-party gateways,
  * optional ephemeral token minting, and rolling conversation-item pruning for long videos.
  */
 export class OpenAIRealtimeEngine implements TranslationEngine {
@@ -124,6 +124,7 @@ export class OpenAIRealtimeEngine implements TranslationEngine {
   private conversationItemIds: string[] = [];
   private speechStoppedAt = 0;
   private awaitingFirstAudio = false;
+  private hasServerError = false;
 
   constructor(
     private readonly config: OpenAIRealtimeConfig,
@@ -134,7 +135,6 @@ export class OpenAIRealtimeEngine implements TranslationEngine {
   async start(): Promise<void> {
     this.stopped = false;
     this.reconnectAttempts = 0;
-    this.conversationItemIds = [];
     await this.connect();
   }
 
@@ -247,6 +247,9 @@ export class OpenAIRealtimeEngine implements TranslationEngine {
   private async connect(): Promise<void> {
     if (this.stopped) return;
     this.ready = false;
+    // Item IDs belong to one server session. Deleting old ones in a new session fails.
+    this.conversationItemIds = [];
+    this.hasServerError = false;
     this.callbacks.onPhaseChange(
       this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting',
       null
@@ -321,6 +324,8 @@ export class OpenAIRealtimeEngine implements TranslationEngine {
             reject(new Error(errText));
             return;
           }
+          // Most server errors leave the session open; the next dubbed audio clears this.
+          this.hasServerError = true;
           this.callbacks.onPhaseChange('error', errText);
           return;
         }
@@ -371,6 +376,10 @@ export class OpenAIRealtimeEngine implements TranslationEngine {
       case 'response.output_audio.delta':
       case 'response.audio.delta':
         if (msg.delta) {
+          if (this.hasServerError) {
+            this.hasServerError = false;
+            this.callbacks.onPhaseChange('running', null);
+          }
           if (this.awaitingFirstAudio && this.speechStoppedAt > 0) {
             const latency = Math.round(performance.now() - this.speechStoppedAt);
             if (latency > 0 && latency < 30000) {
@@ -446,7 +455,19 @@ export class OpenAIRealtimeEngine implements TranslationEngine {
   }
 
   private scheduleReconnect(reason: string): void {
-    if (this.stopped) return;
+    if (this.stopped || this.reconnectTimer !== null) return;
+    // A failed socket reports both error and close. Detach it so one failure
+    // schedules one retry and an abandoned socket cannot keep running.
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
     if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
       this.callbacks.onPhaseChange('error', `OpenAI Realtime 重连失败：${reason}`);
       return;

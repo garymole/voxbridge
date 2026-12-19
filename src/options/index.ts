@@ -135,6 +135,11 @@ function populateSelectOptions(): void {
     opt.value = voice;
     opt.textContent = voice;
     geminiVoice.appendChild(opt);
+
+    const optOr = document.createElement('option');
+    optOr.value = voice;
+    optOr.textContent = `${voice}（Gemini）`;
+    orVoice.appendChild(optOr);
   }
   for (const voice of OPENAI_VOICES) {
     const opt = document.createElement('option');
@@ -144,7 +149,7 @@ function populateSelectOptions(): void {
 
     const optOr = document.createElement('option');
     optOr.value = voice;
-    optOr.textContent = voice;
+    optOr.textContent = `${voice}（OpenAI）`;
     orVoice.appendChild(optOr);
   }
   for (const lang of SOURCE_LANGUAGES) {
@@ -276,8 +281,8 @@ function readForm(): AppSettings {
       baseUrl: orBaseUrl.value.trim() || DEFAULT_SETTINGS.openrouterAudio.baseUrl,
       model: orModel.value.trim() || DEFAULT_SETTINGS.openrouterAudio.model,
       outputMode: (orOutputMode.value as OpenRouterOutputMode) || 'native-audio',
-      voice: orVoice.value || 'coral',
-      ttsModel: orTtsModel.value.trim() || 'openai/tts-1',
+      voice: orVoice.value || DEFAULT_SETTINGS.openrouterAudio.voice,
+      ttsModel: orTtsModel.value.trim() || DEFAULT_SETTINGS.openrouterAudio.ttsModel,
       vadSilenceMs: clampNum(orVadSilence.value, 250, 2000, DEFAULT_SETTINGS.openrouterAudio.vadSilenceMs),
       vadMaxSegmentMs: clampNum(orVadMax.value, 2500, 15000, DEFAULT_SETTINGS.openrouterAudio.vadMaxSegmentMs),
       vadMinSpeechMs: clampNum(orVadMin.value, 150, 1500, 350),
@@ -288,17 +293,17 @@ function readForm(): AppSettings {
       baseUrl: pipeBaseUrl.value.trim() || DEFAULT_SETTINGS.openaiPipeline.baseUrl,
       asrBaseUrl: pipeAsrUrl.value.trim(),
       asrApiKey: pipeAsrKey.value.trim(),
-      asrModel: pipeAsrModel.value.trim() || 'gpt-4o-mini-transcribe',
+      asrModel: pipeAsrModel.value.trim() || DEFAULT_SETTINGS.openaiPipeline.asrModel,
       llmBaseUrl: pipeLlmUrl.value.trim(),
       llmApiKey: pipeLlmKey.value.trim(),
-      llmModel: pipeLlmModel.value.trim() || 'gpt-4o-mini',
+      llmModel: pipeLlmModel.value.trim() || DEFAULT_SETTINGS.openaiPipeline.llmModel,
       ttsProvider:
         pipeTtsProvider.value === 'browser-speech'
           ? 'browser-speech'
           : 'openai-api',
       ttsBaseUrl: pipeTtsUrl.value.trim(),
       ttsApiKey: pipeTtsKey.value.trim(),
-      ttsModel: pipeTtsModel.value.trim() || 'gpt-4o-mini-tts',
+      ttsModel: pipeTtsModel.value.trim(),
       ttsVoice: pipeTtsVoice.value.trim() || 'coral',
       vadSilenceMs: clampNum(pipeVadSilence.value, 250, 2000, 600),
       vadMaxSegmentMs: clampNum(pipeVadMax.value, 2500, 15000, 6000),
@@ -391,19 +396,21 @@ function applyPipelinePreset(preset: string): void {
     pipeAsrUrl.value = '';
     pipeLlmUrl.value = '';
     pipeTtsUrl.value = '';
-    pipeAsrModel.value = 'gpt-4o-mini-transcribe';
-    pipeLlmModel.value = 'gpt-4o-mini';
-    pipeTtsProvider.value = 'openai-api';
-    pipeTtsModel.value = 'gpt-4o-mini-tts';
-    pipeTtsVoice.value = 'coral';
-    showToast('已填入 OpenAI 全家桶预设，请填写 API Key 后保存。', 'info');
+    pipeAsrModel.value = 'gpt-transcribe';
+    pipeLlmModel.value = 'gpt-6-luna';
+    pipeTtsProvider.value = 'browser-speech';
+    pipeTtsModel.value = '';
+    showToast(
+      '已填入 OpenAI 识别与翻译 + 浏览器朗读预设（OpenAI 的语音合成接口将于 2027-01-06 停用），请填写 API Key 后保存。',
+      'info'
+    );
   } else if (preset === 'groq-deepseek') {
     pipeBaseUrl.value = 'https://api.deepseek.com/v1';
     pipeAsrUrl.value = 'https://api.groq.com/openai/v1';
     pipeAsrModel.value = 'whisper-large-v3-turbo';
     pipeLlmUrl.value = 'https://api.deepseek.com/v1';
     pipeTtsUrl.value = '';
-    pipeLlmModel.value = 'deepseek-chat';
+    pipeLlmModel.value = 'deepseek-flash';
     pipeTtsProvider.value = 'browser-speech';
     showToast(
       '已填入 Groq Whisper + DeepSeek + 免费浏览器语音预设，请展开「高级」填入 Groq ASR Key 及默认 DeepSeek Key。',
@@ -432,29 +439,16 @@ for (const radio of engineRadios) {
 
 function applyOpenRouterPreset(preset: string): void {
   orBaseUrl.value = 'https://openrouter.ai/api/v1';
-  if (preset === 'gpt-audio-mini') {
-    orModel.value = 'openai/gpt-audio-mini';
-    orOutputMode.value = 'native-audio';
-    orVoice.value = 'coral';
-    showToast(
-      '已填入 openai/gpt-audio-mini 原生语音直出预设：填入 OpenRouter API Key 即可一键同传。',
-      'info'
-    );
-  } else if (preset === 'gpt-audio') {
-    orModel.value = 'openai/gpt-audio';
-    orOutputMode.value = 'native-audio';
-    orVoice.value = 'coral';
-    showToast(
-      '已填入 openai/gpt-audio 旗舰语音直出预设：音质与语义还原最佳。',
-      'info'
-    );
-  } else if (preset === 'gemini-flash') {
-    orModel.value = 'google/gemini-2.5-flash';
+  const defaults = DEFAULT_SETTINGS.openrouterAudio;
+  orModel.value = defaults.model;
+  if (preset === 'gemini-tts') {
+    orOutputMode.value = 'text-api-tts';
+    orTtsModel.value = defaults.ttsModel;
+    orVoice.value = defaults.voice;
+    showToast('已填入 Gemini 翻译 + Gemini 语音合成预设，填入 OpenRouter API Key 即可使用。', 'info');
+  } else if (preset === 'gemini-browser') {
     orOutputMode.value = 'text-browser-tts';
-    showToast(
-      '已填入 google/gemini-2.5-flash + 免费浏览器语音预设：成本极低，填入 OpenRouter Key 即可使用。',
-      'info'
-    );
+    showToast('已填入 Gemini 翻译 + 免费浏览器语音预设，填入 OpenRouter API Key 即可使用。', 'info');
   }
   refreshDestinations();
 }

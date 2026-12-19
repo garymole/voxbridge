@@ -5,7 +5,7 @@ import {
   buildGeminiSetupPayload,
   GeminiLiveEngine,
 } from './gemini-live';
-import { OpenAIPipelineEngine } from './openai-pipeline';
+import { lowLatencyChatOptions, OpenAIPipelineEngine } from './openai-pipeline';
 import {
   buildOpenAIRealtimeSessionUpdate,
   buildOpenAIRealtimeWsUrl,
@@ -279,7 +279,7 @@ export async function testEngineConnection(
       const sample = await fetch(chrome.runtime.getURL('probe.wav'), { signal });
       if (!sample.ok) throw new Error('无法读取内置测试样音，请重新加载扩展');
       const frames: Int16Array[] = [];
-      const { text, encodedAudio } = await requestOpenRouter(
+      const { text, encodedAudio, audioType } = await requestOpenRouter(
         cfg,
         { ...settings.translation, sourceLanguage: 'en', targetLanguage: 'zh-CN', glossary: '' },
         await sample.arrayBuffer(), [], signal,
@@ -301,7 +301,7 @@ export async function testEngineConnection(
         const decoder = new OfflineAudioContext(1, 1, 24000);
         const decoded = await decoder.decodeAudioData(encodedAudio.slice(0));
         if (!decoded.getChannelData(0).some((s) => s !== 0)) throw new Error('TTS 返回静音');
-        preview = new Blob([encodedAudio], { type: 'audio/mpeg' });
+        preview = new Blob([encodedAudio], { type: audioType });
         detail = '音频翻译和 TTS 解码成功';
       } else {
         detail = '音频翻译成功，浏览器朗读请在视频中验证';
@@ -339,8 +339,8 @@ export async function testEngineConnection(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: p.llmModel.trim() || 'gpt-4o-mini',
-        max_tokens: 16,
+        model: p.llmModel.trim(),
+        ...lowLatencyChatOptions(p.llmModel.trim()),
         messages: [
           { role: 'user', content: 'Translate "Hello world" to Chinese. Output only the translation.' },
         ],

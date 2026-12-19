@@ -45,7 +45,7 @@
               通过 WebSocket 持续发送原声，接收语音和双语转写。支持关闭语音抢占。
             </p>
             <div class="card-specs">
-              <span>推荐模型：gemini-2.5-flash-native-audio-preview-12-2025</span>
+              <span>推荐模型：gemini-4-live-translate</span>
             </div>
           </label>
 
@@ -59,7 +59,7 @@
               通过 WebSocket 持续发送原声，由服务端检测停顿并生成配音。
             </p>
             <div class="card-specs">
-              <span>推荐模型：gpt-realtime / gpt-realtime-mini</span>
+              <span>推荐模型：gpt-realtime-2.1 / gpt-realtime-2.1-mini</span>
             </div>
           </label>
 
@@ -73,7 +73,7 @@
               本地分句后上传音频片段。支持<strong>流式语音</strong>、浏览器朗读或独立语音合成。
             </p>
             <div class="card-specs">
-              <span>推荐模型：openai/gpt-audio-mini · google/gemini-2.5-flash</span>
+              <span>推荐模型：google/gemini-3.5-flash-lite</span>
             </div>
           </label>
 
@@ -87,7 +87,7 @@
               分别配置语音识别、翻译与语音合成。可混用多家服务或本地模型。
             </p>
             <div class="card-specs">
-              <span>支持 OpenAI TTS 或零成本浏览器内置语音</span>
+              <span>支持兼容 TTS 接口或零成本浏览器内置语音</span>
             </div>
           </label>
         </div>
@@ -97,7 +97,7 @@
       <section id="section-gemini-live" class="panel engine-panel">
         <div class="panel-head">
           <h2>2. Gemini Live API 配置</h2>
-          <span class="hint">直连 WebSocket BidiGenerateContent，已内置 NO_INTERRUPTION 防打断同传模式</span>
+          <span class="hint">直连 WebSocket BidiGenerateContent。推荐专用翻译模型，也可填写 gemini-live-1 等对话模型</span>
         </div>
 
         <div class="form-grid">
@@ -111,7 +111,7 @@
           </div>
           <div class="field">
             <label for="gemini-model">模型名称</label>
-            <input id="gemini-model" type="text" placeholder="gemini-2.5-flash-native-audio-preview-12-2025" />
+            <input id="gemini-model" type="text" placeholder="gemini-4-live-translate" />
           </div>
           <div class="field">
             <label for="gemini-voice">同传配音音色</label>
@@ -126,7 +126,7 @@
           <div class="field checkbox-field">
             <label>
               <input id="gemini-no-interruption" type="checkbox" />
-              开启防打断同传（NO_INTERRUPTION，避免视频连续说话截断当前配音）
+              开启防打断同传（NO_INTERRUPTION，仅对话模型需要，专用翻译模型不使用此项）
             </label>
           </div>
         </div>
@@ -136,7 +136,7 @@
       <section id="section-openai-realtime" class="panel engine-panel hidden">
         <div class="panel-head">
           <h2>2. OpenAI Realtime API 配置</h2>
-          <span class="hint">支持最新 GA 协议（gpt-realtime）以及旧版 Beta/中转协议</span>
+          <span class="hint">使用 GA 协议。旧版 Beta 协议仅供仍支持它的第三方中转使用</span>
         </div>
 
         <div class="form-grid">
@@ -150,7 +150,7 @@
           </div>
           <div class="field">
             <label for="oai-rt-model">Realtime 模型</label>
-            <input id="oai-rt-model" type="text" placeholder="gpt-realtime" />
+            <input id="oai-rt-model" type="text" placeholder="gpt-realtime-2.1" />
           </div>
           <div class="field">
             <label for="oai-rt-voice">配音音色</label>
@@ -159,8 +159,8 @@
           <div class="field">
             <label for="oai-rt-protocol">协议版本</label>
             <select id="oai-rt-protocol">
-              <option value="ga">GA 正式版（推荐，gpt-realtime 系列）</option>
-              <option value="beta">Beta 兼容版（gpt-4o-realtime-preview / 旧中转）</option>
+              <option value="ga">GA 正式版（推荐）</option>
+              <option value="beta">Beta 兼容版（仅旧中转，OpenAI 官方已停用）</option>
             </select>
           </div>
           <div class="field">
@@ -193,9 +193,8 @@
           <h2>2. OpenRouter 多模态语音同传配置</h2>
           <div class="preset-bar">
             <span class="hint">推荐方案一键填充：</span>
-            <button type="button" class="chip" data-or-preset="gpt-audio-mini">gpt-audio-mini 原生配音（推荐）</button>
-            <button type="button" class="chip" data-or-preset="gpt-audio">gpt-audio 旗舰配音</button>
-            <button type="button" class="chip" data-or-preset="gemini-flash">Gemini 2.5 Flash + 免费语音（省钱）</button>
+            <button type="button" class="chip" data-or-preset="gemini-tts">Gemini 翻译 + Gemini 配音（推荐）</button>
+            <button type="button" class="chip" data-or-preset="gemini-browser">Gemini 翻译 + 免费语音（省钱）</button>
           </div>
         </div>
 
@@ -210,23 +209,23 @@
           </div>
           <div class="field">
             <label for="or-model">多模态模型 ID</label>
-            <input id="or-model" type="text" placeholder="openai/gpt-audio-mini" />
+            <input id="or-model" type="text" placeholder="google/gemini-3.5-flash-lite" />
           </div>
           <div class="field">
             <label for="or-output-mode">配音输出模式</label>
             <select id="or-output-mode">
-              <option value="native-audio">模型原生流式语音直出（推荐，需 openai/gpt-audio*）</option>
-              <option value="text-browser-tts">多模态音频直译 + 浏览器内置语音（推荐配 google/gemini-2.5-flash）</option>
-              <option value="text-api-tts">多模态音频直译 + OpenRouter /audio/speech TTS</option>
+              <option value="text-api-tts">多模态音频直译 + OpenRouter /audio/speech TTS（推荐）</option>
+              <option value="text-browser-tts">多模态音频直译 + 浏览器内置语音</option>
+              <option value="native-audio">模型原生流式语音直出（需支持音频输出的模型）</option>
             </select>
           </div>
           <div class="field">
-            <label for="or-voice">配音音色</label>
+            <label for="or-voice">配音音色（需与语音模型匹配）</label>
             <select id="or-voice"></select>
           </div>
           <div class="field">
             <label for="or-tts-model">TTS 模型（仅 /audio/speech 模式使用）</label>
-            <input id="or-tts-model" type="text" placeholder="openai/tts-1" />
+            <input id="or-tts-model" type="text" placeholder="google/gemini-3.8-flash-lite-tts" />
           </div>
         </div>
 
@@ -267,7 +266,7 @@
           <h2>2. OpenAI 兼容流水线配置（ASR → LLM → TTS）</h2>
           <div class="preset-bar">
             <span class="hint">快捷填充：</span>
-            <button type="button" class="chip" data-preset="openai">OpenAI 全家桶</button>
+            <button type="button" class="chip" data-preset="openai">OpenAI 识别翻译 + 免费语音</button>
             <button type="button" class="chip" data-preset="groq-deepseek">Groq ASR + DeepSeek + 免费语音</button>
             <button type="button" class="chip" data-preset="siliconflow">硅基流动（SenseVoice + Qwen）</button>
           </div>
@@ -285,23 +284,23 @@
 
           <div class="field">
             <label for="pipe-asr-model">语音识别模型（ASR）</label>
-            <input id="pipe-asr-model" type="text" placeholder="gpt-4o-mini-transcribe / whisper-1" />
+            <input id="pipe-asr-model" type="text" placeholder="gpt-transcribe / whisper-large-v3-turbo" />
           </div>
           <div class="field">
             <label for="pipe-llm-model">文本翻译模型（LLM）</label>
-            <input id="pipe-llm-model" type="text" placeholder="gpt-4o-mini / deepseek-chat" />
+            <input id="pipe-llm-model" type="text" placeholder="gpt-6-luna / deepseek-flash" />
           </div>
 
           <div class="field">
             <label for="pipe-tts-provider">语音合成引擎（TTS）</label>
             <select id="pipe-tts-provider">
-              <option value="openai-api">OpenAI 兼容 /audio/speech 接口（高自然度）</option>
+              <option value="openai-api">OpenAI 兼容 /audio/speech 接口（OpenAI 官方将于 2027-01-06 停用）</option>
               <option value="browser-speech">浏览器内置语音 SpeechSynthesis（零费用）</option>
             </select>
           </div>
           <div class="field">
             <label for="pipe-tts-model">TTS 模型</label>
-            <input id="pipe-tts-model" type="text" placeholder="gpt-4o-mini-tts / tts-1" />
+            <input id="pipe-tts-model" type="text" placeholder="如 FunAudioLLM/CosyVoice2-0.5B" />
           </div>
           <div class="field">
             <label for="pipe-tts-voice">TTS 音色</label>

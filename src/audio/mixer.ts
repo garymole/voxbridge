@@ -16,6 +16,9 @@ export interface AudioMixerCallbacks {
   onAudioError?: (message: string) => void;
 }
 
+const MAX_BACKLOG_SEC = 30;
+const TURN_GAP_SEC = 0.6;
+
 /**
  * Controls captured tab audio routing, AudioWorklet PCM extraction,
  * gapless streaming dubbing playback, adaptive catch-up speed,
@@ -37,6 +40,7 @@ export class DubbingAudioMixer {
 
   // Streaming playback scheduler state
   private nextPlayTime = 0;
+  private lastEnqueueAt = -Infinity;
   private activeSources = new Set<AudioBufferSourceNode>();
   private browserSpeechActive = false;
   private queueVersion = 0;
@@ -345,8 +349,11 @@ export class DubbingAudioMixer {
     const now = this.audioCtx.currentTime;
     const queuedSec = Math.max(0, this.nextPlayTime - now);
 
-    // Guard against runaway backlog (>16s) by trimming stale gap
-    if (queuedSec > 16) {
+    // Skip ahead only when a new turn arrives far behind the video. Engines deliver a
+    // long turn in one burst, so its own length must never discard its beginning.
+    const startsTurn = now - this.lastEnqueueAt > TURN_GAP_SEC;
+    this.lastEnqueueAt = now;
+    if (startsTurn && queuedSec > MAX_BACKLOG_SEC) {
       this.clearQueue();
     }
 

@@ -34,6 +34,17 @@ export function isLikelyAsrHallucination(text: string): boolean {
   return HALLUCINATION_PATTERNS.some((re) => re.test(cleaned));
 }
 
+/**
+ * These models reason before answering unless told not to, which adds delay to every
+ * sentence. Compatible servers may reject unknown fields, so only send the switch to
+ * models that document it.
+ */
+export function lowLatencyChatOptions(model: string): Record<string, unknown> {
+  if (model.startsWith('gpt-6-luna')) return { reasoning_effort: 'none' };
+  if (/^deepseek-(flash|v4-)/.test(model)) return { thinking: { type: 'disabled' } };
+  return {};
+}
+
 function cleanBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
@@ -102,11 +113,13 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
       new Blob([wavBuffer], { type: 'audio/wav' }),
       'segment.wav'
     );
-    formData.append('model', this.config.asrModel.trim() || 'whisper-1');
+    const model = this.config.asrModel.trim();
+    formData.append('model', model);
 
     const whisperLang = getWhisperLanguageCode(this.translation.sourceLanguage);
     if (whisperLang) {
-      formData.append('language', whisperLang);
+      // gpt-transcribe replaced the single language field with a list.
+      formData.append(model.startsWith('gpt-transcribe') ? 'languages[]' : 'language', whisperLang);
     }
 
     const res = await fetch(`${baseUrl}/audio/transcriptions`, {
@@ -147,6 +160,7 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
       messages.push({ role: 'assistant', content: turn.translated });
     }
     messages.push({ role: 'user', content: sourceText });
+    const model = this.config.llmModel.trim();
 
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
@@ -155,8 +169,9 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: this.config.llmModel.trim() || 'gpt-4o-mini',
+        model,
         temperature: 0.25,
+        ...lowLatencyChatOptions(model),
         messages,
       }),
       signal,
@@ -184,7 +199,7 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: this.config.ttsModel.trim() || 'gpt-4o-mini-tts',
+        model: this.config.ttsModel.trim(),
         voice: this.config.ttsVoice.trim() || 'coral',
         input: text,
         response_format: 'mp3',

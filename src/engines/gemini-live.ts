@@ -1,9 +1,22 @@
 import { base64ToInt16, int16ToBase64 } from '../audio/pcm';
-import { buildSimultaneousInterpreterPrompt } from '../shared/prompts';
+import { buildLiveTranslatePrompt, buildSimultaneousInterpreterPrompt } from '../shared/prompts';
 import type { GeminiLiveConfig, TranslationConfig } from '../shared/types';
 import type { TranslationEngine, TranslationEngineCallbacks } from './types';
 
 const MAX_RECONNECT_ATTEMPTS = 5;
+const TRANSLATE_IDLE_MS = 1500;
+const MAX_SOURCE_DRAFT = 400;
+const SENTENCE_END = /[.!?…。！？]["'”’」』）)]*\s*$/;
+
+// These models stream continuously and take the target language as a setting.
+// Other Live models are conversational and need the interpreter prompt.
+function isTranslateModel(model: string): boolean {
+  return model.includes('live-translate');
+}
+
+function liveLanguageCode(code: string): string {
+  return { 'zh-CN': 'zh-Hans', 'zh-TW': 'zh-Hant' }[code] ?? code;
+}
 
 export function buildGeminiLiveWebSocketUrl(
   baseUrl: string,
@@ -30,6 +43,7 @@ export function buildGeminiSetupPayload(
 ): Record<string, unknown> {
   const rawModel = config.model.trim();
   const model = rawModel.startsWith('models/') ? rawModel : `models/${rawModel}`;
+  const translate = isTranslateModel(rawModel);
 
   const setup: Record<string, unknown> = {
     model,
@@ -42,23 +56,32 @@ export function buildGeminiSetupPayload(
           },
         },
       },
+      ...(translate ? {
+        translationConfig: {
+          targetLanguageCode: liveLanguageCode(translation.targetLanguage),
+          echoTargetLanguage: false,
+        },
+      } : {}),
     },
     systemInstruction: {
       parts: [
         {
-          text: buildSimultaneousInterpreterPrompt(translation),
+          text: translate
+            ? buildLiveTranslatePrompt(translation)
+            : buildSimultaneousInterpreterPrompt(translation),
         },
       ],
     },
-    realtimeInputConfig: {
+  };
+
+  if (!translate) {
+    setup.realtimeInputConfig = {
       activityHandling: config.noInterruption
         ? 'NO_INTERRUPTION'
         : 'START_OF_ACTIVITY_INTERRUPTS',
-    },
-    contextWindowCompression: {
-      slidingWindow: {},
-    },
-  };
+    };
+    setup.contextWindowCompression = { slidingWindow: {} };
+  }
 
   if (config.enableTranscription) {
     setup.inputAudioTranscription = {};
@@ -109,14 +132,22 @@ export class GeminiLiveEngine implements TranslationEngine {
   private stopped = false;
   private reconnectAttempts = 0;
   private reconnectTimer: number | null = null;
-  private lastVoiceInputAt = 0;
+  private readonly translateModel: boolean;
+  private lastVoiceInputAt = -Infinity;
+  private lastAudioOutAt = -Infinity;
+  private replyTimerStart = 0;
   private awaitingFirstAudioForTurn = false;
+  private idleTimer: number | null = null;
+  private sourceChars = 0;
+  private hasOutput = false;
 
   constructor(
     private readonly config: GeminiLiveConfig,
     private readonly translation: TranslationConfig,
     private readonly callbacks: TranslationEngineCallbacks
-  ) {}
+  ) {
+    this.translateModel = isTranslateModel(config.model);
+  }
 
   async start(): Promise<void> {
     this.stopped = false;
@@ -135,19 +166,24 @@ export class GeminiLiveEngine implements TranslationEngine {
     }
 
     if (rms >= 0.012) {
-      this.lastVoiceInputAt = performance.now();
-      this.awaitingFirstAudioForTurn = true;
+      const now = performance.now();
+      // Continuous translation overlaps its input, so only time the first reply
+      // after both sides were quiet. Turn-based replies count from the last voice.
+      if (!this.translateModel ||
+          (now - this.lastVoiceInputAt > 1000 && now - this.lastAudioOutAt > 1000)) {
+        this.replyTimerStart = now;
+        this.awaitingFirstAudioForTurn = true;
+      }
+      this.lastVoiceInputAt = now;
     }
 
     const base64 = int16ToBase64(pcm);
     const frame = {
       realtimeInput: {
-        mediaChunks: [
-          {
-            mimeType: 'audio/pcm;rate=16000',
-            data: base64,
-          },
-        ],
+        audio: {
+          mimeType: 'audio/pcm;rate=16000',
+          data: base64,
+        },
       },
     };
 
@@ -161,6 +197,7 @@ export class GeminiLiveEngine implements TranslationEngine {
   async stop(): Promise<void> {
     this.stopped = true;
     this.setupReady = false;
+    this.resetDraft();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -267,7 +304,8 @@ export class GeminiLiveEngine implements TranslationEngine {
         }
 
         // Non-retryable policy/argument errors
-        if (ev.code === 1007 || ev.code === 1008) {
+        // 1008 also covers sessions closed for inactivity, which can simply reconnect.
+        if (ev.code === 1007 || (ev.code === 1008 && !/inactivity/i.test(ev.reason))) {
           this.callbacks.onPhaseChange(
             'error',
             `Gemini Live 拒绝连接（${reason}），请检查模型名或 API Key 权限`
@@ -308,6 +346,8 @@ export class GeminiLiveEngine implements TranslationEngine {
         role: 'source',
         delta: content.inputTranscription.text,
       });
+      this.sourceChars += content.inputTranscription.text.length;
+      this.touchDraft();
     }
 
     if (content.outputTranscription?.text) {
@@ -315,6 +355,8 @@ export class GeminiLiveEngine implements TranslationEngine {
         role: 'translated',
         delta: content.outputTranscription.text,
       });
+      this.hasOutput = true;
+      this.touchDraft();
     }
 
     const parts = content.modelTurn?.parts;
@@ -322,8 +364,8 @@ export class GeminiLiveEngine implements TranslationEngine {
       for (const part of parts) {
         const inline = part.inlineData;
         if (inline?.data && inline.mimeType?.toLowerCase().startsWith('audio/pcm')) {
-          if (this.awaitingFirstAudioForTurn && this.lastVoiceInputAt > 0) {
-            const latency = Math.round(performance.now() - this.lastVoiceInputAt);
+          if (this.awaitingFirstAudioForTurn) {
+            const latency = Math.round(performance.now() - this.replyTimerStart);
             if (latency > 0 && latency < 30000) {
               this.callbacks.onLatency(latency);
             }
@@ -332,23 +374,51 @@ export class GeminiLiveEngine implements TranslationEngine {
           const rate = parseSampleRateFromMime(inline.mimeType);
           const pcm = base64ToInt16(inline.data);
           this.callbacks.onPcmAudioOut(pcm, rate);
+          this.lastAudioOutAt = performance.now();
+          if (!this.config.enableTranscription) {
+            this.hasOutput = true;
+            this.touchDraft();
+          }
         }
       }
     }
 
-    if (content.turnComplete) {
-      this.callbacks.onTranscriptUpdate({ role: 'source', delta: '', isFinal: true });
-      this.callbacks.onTranscriptUpdate({
-        role: 'translated',
-        delta: '',
-        isFinal: true,
-      });
-      this.callbacks.onSegmentCompleted();
+    if (this.translateModel) {
+      const ended = SENTENCE_END.test(content.outputTranscription?.text ?? '');
+      if (content.turnComplete || ended || this.sourceChars > MAX_SOURCE_DRAFT) this.finishDraft();
+    } else if (content.turnComplete) {
+      this.hasOutput = true;
+      this.finishDraft();
     }
+  }
+
+  // Translation models do not document turn boundaries. Close a caption at the end
+  // of a sentence or after a pause, otherwise one caption would grow all session.
+  private touchDraft(): void {
+    if (!this.translateModel) return;
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+    this.idleTimer = window.setTimeout(() => this.finishDraft(), TRANSLATE_IDLE_MS);
+  }
+
+  private resetDraft(): boolean {
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    const completed = this.hasOutput;
+    this.hasOutput = false;
+    this.sourceChars = 0;
+    return completed;
+  }
+
+  private finishDraft(): void {
+    const completed = this.resetDraft();
+    this.callbacks.onTranscriptUpdate({ role: 'source', delta: '', isFinal: true });
+    this.callbacks.onTranscriptUpdate({ role: 'translated', delta: '', isFinal: true });
+    if (completed) this.callbacks.onSegmentCompleted();
   }
 
   private scheduleReconnect(reason: string): void {
     if (this.stopped) return;
+    if (this.hasOutput || this.sourceChars) this.finishDraft();
     if (this.ws) {
       try {
         this.ws.onclose = null;

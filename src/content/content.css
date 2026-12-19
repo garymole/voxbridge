@@ -1,0 +1,7 @@
+/* Host container marker only; inner HUD styles live inside Shadow DOM for full page isolation */
+#voxbridge-hud-host {
+  all: initial;
+  position: fixed;
+  z-index: 2147483647;
+  pointer-events: none;
+}

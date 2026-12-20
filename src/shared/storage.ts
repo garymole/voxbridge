@@ -94,6 +94,8 @@ export const INITIAL_SESSION_STATE: SessionState = {
   lastTranslatedText: '',
   errorMessage: null,
   segmentsTranslated: 0,
+  segmentsEmpty: 0,
+  skippedMs: 0,
 };
 
 export const STORAGE_KEY = 'voxbridge_settings_v1';

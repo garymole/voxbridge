@@ -69,7 +69,7 @@ class AudioWorkletNode {
 const track = { stop: noop };
 const reply = () => new Response('data: {"choices":[{"delta":{"audio":{"data":"AQACAA==","transcript":"早上好"}}}]}\n\ndata: [DONE]\n\n');
 runInNewContext(file('offscreen.js').toString(), {
-  AbortController, DOMException, performance, console, TextDecoder, btoa, atob, structuredClone,
+  AbortController, AbortSignal, DOMException, performance, console, TextDecoder, btoa, atob, structuredClone,
   clearInterval, clearTimeout, setTimeout, window: { setInterval: noop, setTimeout },
   navigator: { mediaDevices: { getUserMedia: async () => ({
     getAudioTracks: () => [track], getTracks: () => [track],

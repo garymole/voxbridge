@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeWavFromInt16, int16ToBase64 } from '../src/audio/pcm';
 import { testEngineConnection } from '../src/engines/factory';
-import { OpenRouterAudioEngine, readOpenRouterStream } from '../src/engines/openrouter-audio';
+import {
+  describeOpenRouterError, OpenRouterAudioEngine, readOpenRouterStream,
+} from '../src/engines/openrouter-audio';
 import { lowLatencyChatOptions, OpenAIPipelineEngine } from '../src/engines/openai-pipeline';
 import type { TranslationEngine } from '../src/engines/types';
 import { DEFAULT_SETTINGS } from '../src/shared/storage';
@@ -29,6 +31,7 @@ function callbacks() {
     onStatusDetail: vi.fn(), onPhaseChange: vi.fn(), onPcmAudioOut: vi.fn((_pcm: Int16Array, _rate: number) => 60),
     onTranscriptUpdate: vi.fn(), onSegmentCompleted: vi.fn(), onDiscardDraft: vi.fn(),
     onBrowserTtsOut: vi.fn(), onEncodedAudioOut: vi.fn(), onLatency: vi.fn(),
+    onSegmentSkipped: vi.fn(), onSegmentEmpty: vi.fn(),
   };
 }
 
@@ -75,14 +78,16 @@ describe('OpenRouter connection and streaming PCM', () => {
     ['error within choice', 'data: {"choices":[{"finish_reason":"error"}]}\n'],
   ])('rejects %s on both probe and live paths', async (_label, body) => {
     request.mockResolvedValueOnce(new Response(encodeWavFromInt16(voice, 16000)))
-      .mockResolvedValueOnce(new Response(body)).mockResolvedValueOnce(new Response(body));
+      .mockImplementation(async () => new Response(body));
     expect((await testEngineConnection(settings)).ok).toBe(false);
+    expect(request).toHaveBeenCalledTimes(2); // The probe reports the first failure.
     const cb = callbacks();
     const engine = new OpenRouterAudioEngine(config, settings.translation, cb);
     await engine.start();
     send(engine);
-    await tick();
+    await vi.advanceTimersByTimeAsync(60000);
     expect(cb.onPhaseChange).toHaveBeenLastCalledWith('error', expect.any(String));
+    expect(cb.onSegmentSkipped).toHaveBeenCalledOnce();
     expect(cb.onSegmentCompleted).not.toHaveBeenCalled();
     expect(cb.onPcmAudioOut).not.toHaveBeenCalled();
     await engine.stop();
@@ -141,6 +146,49 @@ describe('OpenRouter connection and streaming PCM', () => {
     expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body)).stream).toBeUndefined();
     expect(result.ok).toBe(false);
   });
+
+  const realtimeOnly = () => Response.json({ error: {
+    message: 'This model is only available through the Realtime API. Connect over the realtime WebSocket endpoint instead.',
+    code: 404,
+    metadata: { routing_funnel: [{ step: 'Initial Endpoints', endpoint_count: 2 }] },
+  } }, { status: 404 });
+
+  it('names the translation model and its field when it only supports the Realtime API', async () => {
+    request.mockResolvedValueOnce(new Response(encodeWavFromInt16(voice, 16000)))
+      .mockResolvedValueOnce(realtimeOnly());
+    const { ok, detail } = await testEngineConnection({
+      ...settings, openrouterAudio: { ...config, model: 'google/gemini-3.8-live' },
+    });
+    expect(ok).toBe(false);
+    expect(detail).toContain('「多模态模型 ID」中的 google/gemini-3.8-live 只支持实时接口');
+    expect(detail).not.toContain('routing_funnel');
+  });
+
+  it('names the TTS model when that is the one that only supports the Realtime API', async () => {
+    request.mockResolvedValueOnce(new Response(encodeWavFromInt16(voice, 16000)))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '早上好' } }] }))
+      .mockResolvedValueOnce(realtimeOnly());
+    const { ok, detail } = await testEngineConnection({
+      ...settings,
+      openrouterAudio: { ...config, outputMode: 'text-api-tts', ttsModel: 'x-ai/grok-voice' },
+    });
+    expect(ok).toBe(false);
+    expect(detail).toContain('「TTS 模型」中的 x-ai/grok-voice 只支持实时接口');
+  });
+
+  it.each([
+    ['the message', '{"error":{"message":"No auth credentials found","code":401}}', 'No auth credentials found'],
+    ['the upstream cause', '{"error":{"message":"Provider returned error","metadata":{"raw":"voice not found"}}}',
+      'Provider returned error voice not found'],
+    ['a structured cause', '{"error":{"message":"Provider returned error","metadata":{"raw":{"code":7}}}}',
+      'Provider returned error {"code":7}'],
+    ['plain text', 'Bad Gateway', 'Bad Gateway'],
+    ['JSON without error details', '{"error":"nope"}', '{"error":"nope"}'],
+    ['JSON null', 'null', 'null'],
+    ['a long body, shortened', 'x'.repeat(500), 'x'.repeat(240)],
+  ])('reports %s for other HTTP failures', (_name, body, reason) => {
+    expect(describeOpenRouterError(502, body, 'a/b', 'TTS 模型')).toBe(`a/b 请求失败（HTTP 502）：${reason}`);
+  });
 });
 
 describe('Ordered capture and playback', () => {
@@ -153,6 +201,9 @@ describe('Ordered capture and playback', () => {
     await tick();
     expect(cb.onPhaseChange).toHaveBeenLastCalledWith('error', expect.stringContaining('401'));
     expect(cb.onSegmentCompleted).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(request).toHaveBeenCalledOnce(); // A wrong key is not worth repeating.
+    expect(cb.onSegmentSkipped).toHaveBeenCalledExactlyOnceWith(1000);
     send(engine);
     await tick();
     expect(cb.onPhaseChange).toHaveBeenLastCalledWith('running', null);
@@ -160,43 +211,113 @@ describe('Ordered capture and playback', () => {
     await engine.stop();
   });
 
-  it('times out a hung first request and bounds requests even when the second is ready', async () => {
-    const late = deferred();
-    request.mockReturnValueOnce(late.promise).mockImplementation(async () => audio(2));
-    const cb = callbacks();
-    const engine = new OpenRouterAudioEngine(config, settings.translation, cb);
-    await engine.start();
-    send(engine);
-    await vi.advanceTimersByTimeAsync(1000);
-    for (let i = 0; i < 11; i++) { send(engine); await tick(); }
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(cb.onPcmAudioOut).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(11000);
-    expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-    expect(cb.onPhaseChange).toHaveBeenCalledWith('error', expect.stringContaining('12 秒'));
-    expect(cb.onPcmAudioOut).toHaveBeenCalledWith(new Int16Array([2]), 24000);
-    expect(request).toHaveBeenCalledTimes(2); // expired waiting jobs were not billed
-    late.resolve(audio(1));
-    await tick();
-    expect(cb.onSegmentCompleted).toHaveBeenCalledOnce();
-    await engine.stop();
-  });
+  const clip = (call: number) => {
+    const body = JSON.parse(String(request.mock.calls[call]?.[1]?.body));
+    const bytes = Uint8Array.from(atob(body.messages.at(-1).content[1].input_audio.data), (c) => c.charCodeAt(0));
+    return new Int16Array(bytes.buffer, 44);
+  };
+  const voicedChunks = (call: number) => clip(call).filter((sample) => sample !== 0).length / voice.length;
 
-  it('keeps playback order and only retains the four most recent waiting jobs', async () => {
-    const first = deferred();
+  it('repeats a hung request and loses nothing said in the meantime', async () => {
     let id = 1;
-    request.mockReturnValueOnce(first.promise).mockImplementation(async () => audio(++id));
+    request.mockReturnValueOnce(deferred().promise).mockImplementation(async () => audio(++id));
     const cb = callbacks();
     const engine = new OpenRouterAudioEngine(config, settings.translation, cb);
     await engine.start();
     for (let i = 0; i < 12; i++) send(engine);
+    await vi.advanceTimersByTimeAsync(11900);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(cb.onPcmAudioOut).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(cb.onStatusDetail).toHaveBeenLastCalledWith(expect.stringContaining('请求超过 12 秒'));
+    await vi.advanceTimersByTimeAsync(1000);
+    // Request 3 repeats phrase 1, which still plays before phrase 2. Request 4 carries the other ten.
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(clip(2)).toEqual(clip(0));
+    expect([0, 1, 3].map(voicedChunks)).toEqual([6, 6, 60]);
+    expect(cb.onPcmAudioOut.mock.calls.map(([pcm]) => pcm[0])).toEqual([3, 2, 4]);
+    expect(cb.onSegmentSkipped).not.toHaveBeenCalled();
+    expect(cb.onPhaseChange).not.toHaveBeenCalledWith('error', expect.anything());
+    expect(vi.getTimerCount()).toBe(0);
+    await engine.stop();
+  });
+
+  it('keeps retrying through a 20 second outage', async () => {
+    const start = performance.now();
+    request.mockImplementation(async () => {
+      if (performance.now() - start < 20000) throw new TypeError('Failed to fetch');
+      return audio(1);
+    });
+    const cb = callbacks();
+    const engine = new OpenRouterAudioEngine(config, settings.translation, cb);
+    await engine.start();
+    send(engine);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(cb.onSegmentCompleted).toHaveBeenCalledOnce();
+    expect(cb.onSegmentSkipped).not.toHaveBeenCalled();
+    await engine.stop();
+  });
+
+  it('reports what it could not translate once retries are used up', async () => {
+    request.mockImplementation(async () => new Response('busy', { status: 503 }));
+    const cb = callbacks();
+    const engine = new OpenRouterAudioEngine(config, settings.translation, cb);
+    await engine.start();
+    send(engine);
+    await vi.advanceTimersByTimeAsync(40000);
+    expect(cb.onSegmentSkipped).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(cb.onSegmentSkipped).toHaveBeenCalledExactlyOnceWith(1000);
+    expect(cb.onPhaseChange).toHaveBeenLastCalledWith('error', expect.stringMatching(/503.*已重试 \d+ 次/));
+    expect(vi.getTimerCount()).toBe(0);
+    await engine.stop();
+  });
+
+  it('drops and reports the oldest speech only after two minutes are waiting', async () => {
+    request.mockReturnValue(deferred().promise);
+    const cb = callbacks();
+    const engine = new OpenRouterAudioEngine(config, settings.translation, cb);
+    await engine.start();
+    for (let i = 0; i < 102; i++) send(engine); // Two in flight, 100 waiting at 1.2 seconds each.
+    expect(cb.onSegmentSkipped).not.toHaveBeenCalled();
+    send(engine);
+    expect(cb.onSegmentSkipped).toHaveBeenCalledExactlyOnceWith(1200);
+    expect(cb.onPhaseChange).toHaveBeenLastCalledWith('error', expect.stringContaining('2 分钟'));
+    await engine.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('repeats only the failed speech step and waits as long as the server asks', async () => {
+    const translated = async () => Response.json({ choices: [{ message: { content: '早上好' } }] });
+    request.mockImplementationOnce(translated)
+      .mockResolvedValueOnce(new Response('slow down', { status: 429, headers: { 'retry-after': '5' } }))
+      .mockResolvedValueOnce(new Response('')) // An empty file is a failure too.
+      .mockResolvedValueOnce(new Response('audio'));
+    const cb = callbacks();
+    const engine = new OpenRouterAudioEngine({ ...config, outputMode: 'text-api-tts' }, settings.translation, cb);
+    await engine.start();
+    send(engine);
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(request.mock.calls.map(([url]) => String(url).split('/').at(-1)))
+      .toEqual(['completions', 'speech', 'speech', 'speech']);
+    expect(cb.onEncodedAudioOut).toHaveBeenCalledOnce();
+    expect(cb.onSegmentCompleted).toHaveBeenCalledOnce();
+    await engine.stop();
+  });
+
+  it('counts an empty translation, which may be music or an omission', async () => {
+    request.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: ' ' } }] }));
+    const cb = callbacks();
+    const engine = new OpenRouterAudioEngine({ ...config, outputMode: 'text-api-tts' }, settings.translation, cb);
+    await engine.start();
+    send(engine);
     await tick();
-    first.resolve(audio(1));
-    await tick();
-    expect(request).toHaveBeenCalledTimes(6);
-    expect(cb.onPcmAudioOut.mock.calls.map(([pcm]) => pcm[0]))
-      .toEqual([1, 2, 3, 4, 5, 6]);
-    expect(cb.onSegmentCompleted).toHaveBeenCalledTimes(6);
+    expect(cb.onSegmentEmpty).toHaveBeenCalledOnce();
+    expect(cb.onSegmentCompleted).not.toHaveBeenCalled();
+    expect(cb.onSegmentSkipped).not.toHaveBeenCalled();
     await engine.stop();
   });
 
@@ -210,6 +331,9 @@ describe('Ordered capture and playback', () => {
     expect(cb.onPcmAudioOut).toHaveBeenCalledOnce();
     expect(cb.onDiscardDraft).toHaveBeenCalledOnce();
     expect(cb.onSegmentCompleted).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(request).toHaveBeenCalledOnce(); // Repeating it would speak the first half twice.
+    expect(cb.onSegmentSkipped).toHaveBeenCalledOnce();
     await engine.stop();
   });
 
@@ -338,7 +462,7 @@ describe('Ordered capture and playback', () => {
     expect(form.get(used)).toBe('en');
     expect(form.has(unused)).toBe(false);
     expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toMatchObject({ model: llmModel, ...options });
-    expect(cb.onBrowserTtsOut).toHaveBeenCalledWith('你好！', 'zh-CN', expect.anything());
+    expect(cb.onBrowserTtsOut).toHaveBeenCalledWith('你好！', 'zh-CN', expect.any(AbortSignal), 0);
     expect(cb.onSegmentCompleted).toHaveBeenCalledOnce();
     await engine.stop();
   });

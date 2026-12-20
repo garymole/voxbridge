@@ -181,15 +181,35 @@ describe('Dubbing playback queue', () => {
     await mixer.dispose();
   });
 
-  it('skips old turns once a new turn starts over 30 seconds behind', async () => {
-    const mixer = await startMixer();
+  it.each([
+    [true, 1.8],
+    [false, 1.08],
+  ])('never skips a backlog, and with catch-up %s speaks the next turn at %sx', async (autoCatchUp, rate) => {
+    const mixer = await startMixer({ autoCatchUp });
     burst(mixer, 60);
+    runFlushTimers();
     const old = clips.length;
     context.currentTime = 2;
-    burst(mixer, 3);
-    expect(clips.slice(0, old).every((clip) => clip.stopped)).toBe(true);
-    expect(clips.slice(old).some((clip) => clip.stopped)).toBe(false);
-    expect(clips[old]!.start).toBeCloseTo(2.06);
+    burst(mixer, 9);
+    runFlushTimers();
+    expect(clips.some((clip) => clip.stopped)).toBe(false);
+    expect(clips.every((clip, i) => !i || clip.start >= clips[i - 1]!.start + clips[i - 1]!.seconds - 1e-6)).toBe(true);
+    expect(9 / total(clips.slice(old))).toBeCloseTo(rate, 1);
+    await mixer.dispose();
+  });
+
+  it('speeds up the browser voice as translation falls behind', async () => {
+    const rates: number[] = [];
+    vi.stubGlobal('SpeechSynthesisUtterance', class { rate = 1; onstart = () => {}; });
+    vi.stubGlobal('speechSynthesis', {
+      cancel() {}, speak(u: { rate: number; onstart: () => void }) { rates.push(u.rate); u.onstart(); },
+    });
+    const mixer = await startMixer();
+    const { signal } = new AbortController();
+    for (const behindMs of [0, 4000, 30000]) await mixer.speakBrowserTts('你好', 'zh-CN', signal, behindMs);
+    mixer.updateConfig({ ...DEFAULT_SETTINGS.audio, autoCatchUp: false });
+    await mixer.speakBrowserTts('你好', 'zh-CN', signal, 30000);
+    expect(rates.map((rate) => Number(rate.toFixed(2)))).toEqual([1.08, 1.2, 1.8, 1.08]);
     await mixer.dispose();
   });
 });

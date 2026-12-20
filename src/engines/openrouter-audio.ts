@@ -4,7 +4,8 @@ import {
   encodeWavFromInt16,
   normalizePcm16ForSpeech,
 } from '../audio/pcm';
-import { SegmentedEngine, type SegmentTask } from './segmented';
+import { httpError, isTemporaryStatus, RequestError } from './request-error';
+import { readSpeech, SegmentedEngine, type SegmentTask } from './segmented';
 import {
   buildSimultaneousInterpreterPrompt,
   getTargetLanguageName,
@@ -173,9 +174,37 @@ export async function readOpenRouterStream(
     reader.releaseLock();
   }
   if (carry !== null) throw new Error('PCM16 音频数据不完整');
-  if (!hasAudio) throw new Error('未收到有效的 PCM16 配音，请检查模型输出模式或原声是否需要翻译');
+  if (!hasAudio) {
+    throw new RequestError('未收到有效的 PCM16 配音，请检查模型输出模式或原声是否需要翻译', false);
+  }
   return transcript;
 }
+
+/** Names the failing model and setting, so the user knows what to change. */
+export function describeOpenRouterError(
+  status: number, body: string, model: string, field: string
+): string {
+  let reason = body;
+  try {
+    const { error } = JSON.parse(body) as {
+      error: { message?: string; metadata?: { raw?: unknown } };
+    };
+    // For upstream failures the message is generic and the cause is in metadata.raw.
+    const raw = error.metadata?.raw;
+    const cause = typeof raw === 'string' ? raw : raw && JSON.stringify(raw);
+    reason = [error.message, cause].filter(Boolean).join(' ') || body;
+  } catch {
+    // Proxies and gateways may answer with plain text or HTML.
+  }
+  if (/realtime (api|websocket)/i.test(reason)) {
+    return `「${field}」中的 ${model} 只支持实时接口，OpenRouter 引擎无法使用。` +
+      '请在设置页更换模型，或直接点选「Gemini 翻译 + Gemini 配音（推荐）」预设。';
+  }
+  return `${model} 请求失败（HTTP ${status}）：${reason.slice(0, 240)}`;
+}
+
+// Runs one HTTP request. The live engine adds a time limit and retries; the probe does not.
+type Attempt = <T>(run: (signal: AbortSignal) => Promise<T>) => Promise<T>;
 
 // The options probe and live engine use the same input format, HTTP and audio decoder.
 export async function requestOpenRouter(
@@ -183,11 +212,13 @@ export async function requestOpenRouter(
   translation: TranslationConfig,
   wav: ArrayBuffer,
   recent: string[],
-  signal: AbortSignal,
-  onFrame: (pcm: Int16Array, transcript: string) => Promise<void>
+  attempt: Attempt,
+  onFrame: (pcm: Int16Array, transcript: string, signal: AbortSignal) => Promise<void>
 ): Promise<AudioResponse> {
   const base = trimBaseUrl(config.baseUrl);
-  async function post(path: string, payload: Record<string, unknown>) {
+  async function post(
+    path: string, payload: Record<string, unknown>, field: string, signal: AbortSignal
+  ) {
     signal.throwIfAborted();
     const res = await fetch(base + path, {
       method: 'POST',
@@ -202,39 +233,46 @@ export async function requestOpenRouter(
     });
     signal.throwIfAborted();
     if (!res.ok) {
-      const reason = (await res.text().catch(() => res.statusText)).slice(0, 240);
-      throw new Error(`HTTP ${res.status}: ${reason}`);
+      const reason = await res.text().catch(() => res.statusText);
+      throw httpError(
+        res, describeOpenRouterError(res.status, reason, String(payload.model), field)
+      );
     }
     return res;
   }
   const body = buildOpenRouterAudioRequestBody(
     config, translation, bytesToBase64(new Uint8Array(wav)), recent
   );
-  const res = await post('/chat/completions', body);
-  if (config.outputMode === 'native-audio') {
-    return { text: await readOpenRouterStream(res, signal, onFrame) };
-  }
-  const json = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-    error?: { message?: string };
-  };
-  if (json.error) throw new Error(json.error.message || '模型请求失败');
-  const text = json.choices?.[0]?.message?.content?.trim() ?? '';
+  const text = await attempt(async (signal) => {
+    const res = await post('/chat/completions', body, '多模态模型 ID', signal);
+    if (config.outputMode === 'native-audio') {
+      return readOpenRouterStream(
+        res, signal, (pcm, transcript) => onFrame(pcm, transcript, signal)
+      );
+    }
+    const { choices, error } = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      error?: { message?: string; code?: number };
+    };
+    if (error) {
+      throw new RequestError(error.message || '模型请求失败', isTemporaryStatus(error.code ?? 500));
+    }
+    return choices?.[0]?.message?.content?.trim() ?? '';
+  });
   if (!text || config.outputMode !== 'text-api-tts') return { text };
   const ttsModel = config.ttsModel.trim();
   // OpenRouter rejects mp3 for Gemini TTS and rejects wav for every other model.
   const wavOutput = /^google\/gemini-.*tts/.test(ttsModel);
-  const speech = await post('/audio/speech', {
-    model: ttsModel,
-    voice: config.voice,
-    input: text,
-    response_format: wavOutput ? 'wav' : 'mp3',
+  const encodedAudio = await attempt(async (signal) => {
+    const speech = await post('/audio/speech', {
+      model: ttsModel,
+      voice: config.voice,
+      input: text,
+      response_format: wavOutput ? 'wav' : 'mp3',
+    }, 'TTS 模型', signal);
+    return readSpeech(speech);
   });
-  return {
-    text,
-    encodedAudio: await speech.arrayBuffer(),
-    audioType: wavOutput ? 'audio/wav' : 'audio/mpeg',
-  };
+  return { text, encodedAudio, audioType: wavOutput ? 'audio/wav' : 'audio/mpeg' };
 }
 
 export class OpenRouterAudioEngine extends SegmentedEngine {
@@ -261,11 +299,13 @@ export class OpenRouterAudioEngine extends SegmentedEngine {
     let sentText = 0;
     let started = false;
     const { text, encodedAudio } = await requestOpenRouter(
-      this.config, this.translation, wav, this.recentTranslations, signal,
-      async (pcm, transcript) => {
+      this.config, this.translation, wav, this.recentTranslations,
+      (run) => this.request(task, run),
+      async (pcm, transcript, attemptSignal) => {
         const readyAt = performance.now();
-        if (!started) await task.turn;
-        signal.throwIfAborted();
+        await this.waitTurn(task);
+        attemptSignal.throwIfAborted();
+        task.outputStarted = true;
         const delay = this.callbacks.onPcmAudioOut(pcm, OPENROUTER_PCM_OUTPUT_RATE);
         if (!started) {
           started = true;
@@ -283,6 +323,7 @@ export class OpenRouterAudioEngine extends SegmentedEngine {
     if (this.config.outputMode !== 'native-audio') {
       if (!text) {
         this.callbacks.onStatusDetail?.('');
+        this.callbacks.onSegmentEmpty?.();
         return;
       }
       await this.playSpeech(task, text, this.translation.targetLanguage, encodedAudio);

@@ -21,7 +21,7 @@ export function getWhisperLanguageCode(code: string): string | undefined {
 function getStyleGuidance(style: TranslationConfig['style']): string {
   switch (style) {
     case 'concise':
-      return 'Keep the spoken translation tight, punchy, and easy to follow at normal video pace so dubbing stays synchronized with the speaker.';
+      return 'Word the spoken translation tightly so it is easy to follow at normal video pace, but never leave out a statement, number, or name.';
     case 'literal':
       return 'Translate faithfully and preserve technical accuracy, numbers, and specific terminology.';
     case 'natural':

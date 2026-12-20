@@ -85,7 +85,7 @@ async function probeOpenRouter(settings: AppSettings): Promise<ProbeResult> {
     const { text, encodedAudio, audioType } = await requestOpenRouter(
       cfg,
       { ...settings.translation, sourceLanguage: 'en', targetLanguage: 'zh-CN', glossary: '' },
-      await sample.arrayBuffer(), [], signal,
+      await sample.arrayBuffer(), [], (run) => run(signal),
       async (pcm) => { frames.push(pcm); }
     );
     signal.throwIfAborted();

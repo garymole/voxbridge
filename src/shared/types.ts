@@ -137,6 +137,8 @@ export interface SessionState {
   lastTranslatedText: string;
   errorMessage: string | null;
   segmentsTranslated: number;
+  segmentsEmpty: number;
+  skippedMs: number;
 }
 
 export interface LanguageItem {

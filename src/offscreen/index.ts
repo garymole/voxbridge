@@ -56,7 +56,8 @@ class OffscreenSessionController {
       },
       onPcmAudioOut: (pcm, sampleRate) => mixer.enqueuePcm16(pcm, sampleRate),
       onEncodedAudioOut: (audio, signal) => mixer.enqueueEncodedAudio(audio, signal),
-      onBrowserTtsOut: (text, lang, signal) => mixer.speakBrowserTts(text, lang, signal),
+      onBrowserTtsOut: (text, lang, signal, behindMs) =>
+        mixer.speakBrowserTts(text, lang, signal, behindMs),
       onDiscardDraft: () => {
         if (this.currentTranslatedDraft) {
           this.currentTranslatedDraft = '';
@@ -71,6 +72,11 @@ class OffscreenSessionController {
       onSegmentCompleted: () => {
         this.state.segmentsTranslated += 1;
         this.engineStatusDetail = '';
+        this.broadcastState(true);
+      },
+      onSegmentSkipped: (durationMs) => { this.state.skippedMs += durationMs; },
+      onSegmentEmpty: () => {
+        this.state.segmentsEmpty += 1;
         this.broadcastState(true);
       },
     });

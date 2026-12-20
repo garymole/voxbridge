@@ -22,8 +22,8 @@ interface AudioMixerCallbacks {
   onAudioError?: (message: string) => void;
 }
 
-const MAX_BACKLOG_SEC = 30;
 const TURN_GAP_SEC = 0.6;
+const MAX_CATCH_UP_RATE = 1.8;
 
 /**
  * Controls captured tab audio routing, AudioWorklet PCM extraction,
@@ -47,6 +47,7 @@ export class DubbingAudioMixer {
   // Streaming playback scheduler state
   private nextPlayTime = 0;
   private lastEnqueueAt = -Infinity;
+  private turnBacklogSec = 0;
   private activeSources = new Set<AudioBufferSourceNode>();
   private pcmStretcher: StreamingTimeStretcher | null = null;
   private pcmFlushTimer: number | null = null;
@@ -194,7 +195,8 @@ export class DubbingAudioMixer {
 
     this.cancelPcmFlushTimer();
     const now = this.audioCtx.currentTime;
-    this.handleTurnArrival(now);
+    if (now - this.lastEnqueueAt > TURN_GAP_SEC) this.startTurn(now);
+    this.lastEnqueueAt = now;
 
     if (this.pcmStretcher && this.pcmStretcher.sampleRate !== sampleRate) {
       this.flushPcmStretcher();
@@ -202,7 +204,7 @@ export class DubbingAudioMixer {
     }
 
     const startAt = this.computeStartAt(now);
-    const effectiveRate = this.computeEffectiveRate(startAt - now);
+    const effectiveRate = this.computeEffectiveRate(startAt - now, this.turnBacklogSec);
     const floatData = int16ToFloat32(pcm);
 
     if (isUnityRate(effectiveRate)) {
@@ -234,11 +236,10 @@ export class DubbingAudioMixer {
 
     this.cancelPcmFlushTimer();
     const now = this.audioCtx.currentTime;
-    this.handleTurnArrival(now);
-    this.flushPcmStretcher();
+    this.startTurn(now);
 
     const startAt = this.computeStartAt(now);
-    const effectiveRate = this.computeEffectiveRate(startAt - now);
+    const effectiveRate = this.computeEffectiveRate(startAt - now, this.turnBacklogSec);
 
     if (isUnityRate(effectiveRate)) {
       this.scheduleReadyBuffer(decoded, startAt);
@@ -254,7 +255,9 @@ export class DubbingAudioMixer {
   }
 
   // Wait for actual speech onset so blocked/failed voices do not count as success.
-  async speakBrowserTts(text: string, lang: string, signal: AbortSignal): Promise<void> {
+  async speakBrowserTts(
+    text: string, lang: string, signal: AbortSignal, behindMs: number
+  ): Promise<void> {
     if (this.disposed || !text.trim() || typeof speechSynthesis === 'undefined') {
       throw new Error('浏览器语音不可用，请切换配音模式');
     }
@@ -262,7 +265,7 @@ export class DubbingAudioMixer {
     const version = this.queueVersion;
     const utterance = new SpeechSynthesisUtterance(text.trim());
     utterance.lang = lang;
-    utterance.rate = Math.min(2, Math.max(0.7, this.config.speechRate));
+    utterance.rate = this.computeEffectiveRate(behindMs / 1000, behindMs / 1000);
     utterance.volume = Math.min(1, Math.max(0, this.config.dubVolume));
 
     await new Promise<void>((resolve, reject) => {
@@ -351,33 +354,27 @@ export class DubbingAudioMixer {
     this.audioCtx = null;
   }
 
-  private handleTurnArrival(now: number): void {
-    const queuedSec = Math.max(0, this.nextPlayTime - now);
-    // Skip ahead only when a new turn arrives far behind the video. Engines deliver a
-    // long turn in one burst, so its own length must never discard its beginning.
-    const startsTurn = now - this.lastEnqueueAt > TURN_GAP_SEC;
-    this.lastEnqueueAt = now;
-    if (startsTurn && queuedSec > MAX_BACKLOG_SEC) {
-      this.clearQueue();
-    } else if (startsTurn) {
-      this.flushPcmStretcher();
-    }
+  private startTurn(now: number): void {
+    this.flushPcmStretcher();
+    this.turnBacklogSec = Math.max(0, this.nextPlayTime - now);
   }
 
   private computeStartAt(now: number): number {
     return this.nextPlayTime <= now + 0.01 ? now + 0.06 : this.nextPlayTime;
   }
 
-  private computeEffectiveRate(backlogSec: number): number {
+  // Catches up by speaking faster and never by skipping. Live engines deliver a long turn in
+  // one burst, so only the backlog from before the turn may raise the rate past 1.4.
+  private computeEffectiveRate(backlogSec: number, turnBacklogSec: number): number {
     let effectiveRate = clampStretchRate(this.config.speechRate);
-    if (this.config.autoCatchUp) {
-      if (backlogSec > 5.5) {
-        effectiveRate = Math.max(effectiveRate, Math.min(1.4, effectiveRate + 0.22));
-      } else if (backlogSec > 3.0) {
-        effectiveRate = Math.max(effectiveRate, Math.min(1.28, effectiveRate + 0.12));
-      }
+    if (!this.config.autoCatchUp) return effectiveRate;
+    if (backlogSec > 5.5) {
+      effectiveRate = Math.max(effectiveRate, Math.min(1.4, effectiveRate + 0.22));
+    } else if (backlogSec > 3.0) {
+      effectiveRate = Math.max(effectiveRate, Math.min(1.28, effectiveRate + 0.12));
     }
-    return effectiveRate;
+    const boost = Math.max(0, turnBacklogSec - 5.5) * 0.035;
+    return Math.max(effectiveRate, Math.min(MAX_CATCH_UP_RATE, effectiveRate + boost));
   }
 
   private cancelPcmFlushTimer(): void {

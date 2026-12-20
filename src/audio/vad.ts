@@ -4,7 +4,7 @@ interface VadConfig {
   sampleRate: number;
   threshold: number; // RMS threshold (e.g., 0.015)
   silenceMs: number; // Silence duration to finalize a phrase (e.g., 650ms)
-  minSpeechMs: number; // Discard blips shorter than this (e.g., 450ms)
+  minSpeechMs: number; // Shorter speech joins the next phrase (e.g., 450ms)
   maxSegmentMs: number; // Hard cap for non-stop speech (e.g., 6500ms)
   preRollMs?: number; // Audio kept prior to speech trigger (default: 300ms)
 }
@@ -13,6 +13,7 @@ export interface VadSegment {
   pcm: Int16Array;
   sampleRate: number;
   durationMs: number;
+  overlapSamples: number; // Leading samples that repeat the end of the previous segment.
   captureMs: number; // Time from first voiced chunk to segmentation, excluding pre-roll.
   reason: 'silence' | 'soft-split' | 'max-duration';
 }
@@ -26,6 +27,10 @@ export class VadSegmenter {
   private readonly cfg: Required<VadConfig>;
   private preRollChunks: Int16Array[] = [];
   private preRollSamples = 0;
+
+  // Speech too short to send alone.
+  private held = { chunks: [] as Int16Array[], samples: 0, speech: 0 };
+  private overlapSamples = 0;
 
   private activeChunks: Int16Array[] = [];
   private activeSamples = 0;
@@ -52,10 +57,11 @@ export class VadSegmenter {
     if (!this.inSpeech) {
       if (isVoice) {
         this.inSpeech = true;
-        this.activeChunks = [...this.preRollChunks, chunk];
-        this.leadSamples = this.preRollSamples;
-        this.activeSamples = this.preRollSamples + chunk.length;
-        this.speechSamples = chunk.length;
+        this.activeChunks = [...this.held.chunks, ...this.preRollChunks, chunk];
+        this.leadSamples = this.held.samples + this.preRollSamples;
+        this.activeSamples = this.leadSamples + chunk.length;
+        this.speechSamples = this.held.speech + chunk.length;
+        this.held = { chunks: [], samples: 0, speech: 0 };
         this.trailingSilenceSamples = 0;
         this.preRollChunks = [];
         this.preRollSamples = 0;
@@ -65,6 +71,7 @@ export class VadSegmenter {
         while (this.preRollSamples > preRollMaxSamples && this.preRollChunks.length > 1) {
           const removed = this.preRollChunks.shift();
           if (removed) this.preRollSamples -= removed.length;
+          if (!this.held.samples) this.overlapSamples = 0;
         }
       }
       return null;
@@ -106,6 +113,8 @@ export class VadSegmenter {
   reset(): void {
     this.preRollChunks = [];
     this.preRollSamples = 0;
+    this.held = { chunks: [], samples: 0, speech: 0 };
+    this.overlapSamples = 0;
     this.activeChunks = [];
     this.activeSamples = 0;
     this.speechSamples = 0;
@@ -114,25 +123,30 @@ export class VadSegmenter {
   }
 
   private emitActive(reason: VadSegment['reason']): VadSegment | null {
-    const speechMs = (this.speechSamples / this.cfg.sampleRate) * 1000;
-    const chunks = this.activeChunks;
-    const totalSamples = this.activeSamples;
-
-    // Reset active speech buffer; retain last chunk as tiny pre-roll on forced split
+    const {
+      activeChunks: chunks, activeSamples: totalSamples, speechSamples, leadSamples, overlapSamples,
+    } = this;
     this.reset();
+
+    if ((speechSamples / this.cfg.sampleRate) * 1000 < this.cfg.minSpeechMs) {
+      this.held = { chunks, samples: totalSamples, speech: speechSamples };
+      this.overlapSamples = overlapSamples;
+      return null;
+    }
+
+    // Retain last chunk as tiny pre-roll on forced split
     const tailChunk = chunks.at(-1);
     if (reason !== 'silence' && tailChunk) {
       this.preRollChunks = [tailChunk];
-      this.preRollSamples = tailChunk.length;
+      this.preRollSamples = this.overlapSamples = tailChunk.length;
     }
-
-    if (speechMs < this.cfg.minSpeechMs) return null;
 
     return {
       pcm: concatInt16(chunks),
       sampleRate: this.cfg.sampleRate,
-      captureMs: Math.round(((totalSamples - this.leadSamples) / this.cfg.sampleRate) * 1000),
+      captureMs: Math.round(((totalSamples - leadSamples) / this.cfg.sampleRate) * 1000),
       durationMs: Math.round((totalSamples / this.cfg.sampleRate) * 1000),
+      overlapSamples,
       reason,
     };
   }

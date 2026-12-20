@@ -7,7 +7,8 @@ import {
 } from '../shared/prompts';
 import type { OpenAIPipelineConfig, TranslationConfig } from '../shared/types';
 import type { TranslationEngineCallbacks } from './types';
-import { SegmentedEngine, type SegmentTask } from './segmented';
+import { httpError } from './request-error';
+import { readSpeech, SegmentedEngine, type SegmentTask } from './segmented';
 
 interface ContextTurn {
   source: string;
@@ -69,20 +70,22 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
 
   protected async processSegment(task: SegmentTask): Promise<void> {
     const { signal } = task;
-    const source = await this.runAsr(task.segment, signal);
+    const source = await this.request(task, (attempt) => this.runAsr(task.segment, attempt));
     signal.throwIfAborted();
     if (isLikelyAsrHallucination(source)) {
       this.callbacks.onStatusDetail?.('');
+      this.callbacks.onSegmentEmpty?.();
       return;
     }
-    const translated = await this.runLlmTranslate(source, signal);
+    const translated = await this.request(task, (attempt) => this.runLlmTranslate(source, attempt));
     signal.throwIfAborted();
     if (!translated) {
       this.callbacks.onStatusDetail?.('');
+      this.callbacks.onSegmentEmpty?.();
       return;
     }
     const audio = this.config.ttsProvider === 'openai-api'
-      ? await this.runOpenAiTts(translated, signal) : undefined;
+      ? await this.request(task, (attempt) => this.runOpenAiTts(translated, attempt)) : undefined;
     signal.throwIfAborted();
     await this.playSpeech(task, translated, this.translation.targetLanguage, audio);
     signal.throwIfAborted();
@@ -158,7 +161,7 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
       input: text,
       response_format: 'mp3',
     }, signal);
-    return res.arrayBuffer();
+    return readSpeech(res);
   }
 
   private async post(
@@ -176,7 +179,7 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
     });
     if (!res.ok) {
       const reason = (await res.text().catch(() => res.statusText)).slice(0, 240);
-      throw new Error(`${stage.toUpperCase()} HTTP ${res.status}: ${reason}`);
+      throw httpError(res, `${stage.toUpperCase()} HTTP ${res.status}: ${reason}`);
     }
     return res;
   }

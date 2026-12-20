@@ -9,6 +9,7 @@ const staticFiles = [
   'src/options/options.html',
   'src/options/options.css',
   'src/content/content.css',
+  'src/shared/theme.css',
 ];
 
 const scripts = {
@@ -17,6 +18,7 @@ const scripts = {
   'pcm-capture-worklet': 'src/offscreen/pcm-capture-worklet.ts',
   popup: 'src/popup/index.ts',
   options: 'src/options/index.ts',
+  theme: 'src/shared/theme.ts',
   content: 'src/content/index.ts',
 };
 

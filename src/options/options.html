@@ -3,451 +3,475 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>VoxBridge 模型与同传设置</title>
+    <title>VoxBridge 设置</title>
+    <!-- Runs before first paint, so a saved theme never flashes. -->
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="theme.css" />
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
-    <div class="page">
-      <header class="page-header">
-        <div class="brand">
-          <img src="icons/icon128.png" alt="VoxBridge" class="logo" />
-          <div>
-            <h1>VoxBridge 实时视频语音同传 · 模型控制台</h1>
-            <p>
-              选择翻译引擎，设置语言和配音。混音与悬浮条实时生效，模型和语言在下次启动时生效。
-            </p>
-          </div>
-        </div>
-        <div class="header-actions">
-          <button id="test-btn" class="btn secondary">测试连通性</button>
-          <button id="save-btn" class="btn primary">保存配置</button>
-        </div>
-      </header>
+    <aside class="side">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="" />
+        <b>VoxBridge</b>
+      </div>
 
-      <div id="toast" class="toast hidden" role="status"></div>
-      <audio id="test-preview" controls hidden aria-label="试听测试配音"></audio>
+      <nav aria-label="设置分区">
+        <button type="button" data-nav="engine" aria-current="page">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6.5v3M5.25 4v8M8 2.5v11M10.75 5v6M13.5 7v2" /></svg>翻译引擎
+        </button>
+        <button type="button" data-nav="language">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.75" /><path d="M2.25 8h11.5M8 2.25c3 3.3 3 8.2 0 11.5M8 2.25c-3 3.3-3 8.2 0 11.5" /></svg>语言与风格
+        </button>
+        <button type="button" data-nav="audio">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6.25h2.25L8 3.5v9L4.75 9.75H2.5zM10.5 6a2.9 2.9 0 0 1 0 4M12.4 4.2a5.4 5.4 0 0 1 0 7.6" /></svg>声音
+        </button>
+        <button type="button" data-nav="general">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="3.25" width="11.5" height="9.5" rx="2" /><path d="M5 10h3M10 10h1" /></svg>悬浮条与重置
+        </button>
+      </nav>
 
-      <!-- 1. Engine selection cards -->
-      <section class="panel">
-        <div class="panel-head">
-          <h2>1. 选择大模型架构（推荐方案对比）</h2>
-          <span class="hint">密钥保存在本机。启用同传后，音频和翻译内容会发送到所选接口。</span>
+      <fieldset class="theme">
+        <legend>外观</legend>
+        <div class="choice">
+          <label class="pill" title="跟随系统">
+            <input type="radio" name="theme" value="system" aria-label="跟随系统" />
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="3" width="11.5" height="7.5" rx="1.5" /><path d="M6 13h4M8 10.5V13" /></svg>系统
+          </label>
+          <label class="pill">
+            <input type="radio" name="theme" value="light" />
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.5" /><path d="M8 2v1.25M8 12.75V14M2 8h1.25M12.75 8H14M3.75 3.75l.9.9M11.35 11.35l.9.9M3.75 12.25l.9-.9M11.35 4.65l.9-.9" /></svg>浅色
+          </label>
+          <label class="pill">
+            <input type="radio" name="theme" value="dark" />
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 9.6A5.6 5.6 0 1 1 6.4 2.8a4.5 4.5 0 0 0 6.8 6.8z" /></svg>暗色
+          </label>
         </div>
+      </fieldset>
+    </aside>
 
-        <div class="engine-cards">
-          <label class="engine-card" data-engine="gemini-live">
+    <!-- Focused first, so the keyboard scrolls the panel. -->
+    <main tabindex="-1" autofocus>
+      <div class="top">
+        <div class="crumbs" aria-hidden="true">设置<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 4.5 10 8l-3.5 3.5" /></svg><b id="crumb">翻译引擎</b></div>
+        <span id="unsaved" hidden>有更改尚未保存</span>
+        <button id="test-btn" type="button" class="btn">测试连通性</button>
+        <button id="save-btn" type="button" class="btn primary">保存配置</button>
+      </div>
+
+      <!-- Engine choice and the settings of the chosen engine -->
+      <section class="view" data-view="engine">
+        <header>
+          <h1>翻译引擎</h1>
+          <p>密钥保存在本机。启用同传后，音频和翻译内容会发送到所选接口。更改在下次开启同传时生效。</p>
+        </header>
+
+        <div class="group" role="radiogroup" aria-label="翻译引擎">
+          <label class="engine">
+            <span class="tile"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="1.25" /><path d="M5.2 5.2a4 4 0 0 0 0 5.6M10.8 5.2a4 4 0 0 1 0 5.6M3.2 3.2a6.8 6.8 0 0 0 0 9.6M12.8 3.2a6.8 6.8 0 0 1 0 9.6" /></svg></span>
+            <span>
+              <b>Gemini Live API <em>推荐</em></b>
+              <small>持续发送原声，边听边译，返回配音和双语字幕。</small>
+            </span>
+            <code>gemini-4-live-translate</code>
             <input type="radio" name="engine" value="gemini-live" />
-            <div class="card-top">
-              <span class="card-title">Gemini Live API</span>
-              <span class="tag recommended">首选推荐</span>
-            </div>
-            <p class="card-desc">
-              通过 WebSocket 持续发送原声，接收语音和双语转写。支持关闭语音抢占。
-            </p>
-            <div class="card-specs">
-              <span>推荐模型：gemini-4-live-translate</span>
-            </div>
           </label>
-
-          <label class="engine-card" data-engine="openai-realtime">
+          <label class="engine">
+            <span class="tile"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.25a2 2 0 0 1 2 2v3.5a2 2 0 0 1-4 0v-3.5a2 2 0 0 1 2-2zM3.75 7.75a4.25 4.25 0 0 0 8.5 0M8 12v1.75" /></svg></span>
+            <span>
+              <b>OpenAI Realtime API</b>
+              <small>持续发送原声，由服务端检测停顿并生成配音。</small>
+            </span>
+            <code>gpt-realtime-2.1</code>
             <input type="radio" name="engine" value="openai-realtime" />
-            <div class="card-top">
-              <span class="card-title">OpenAI Realtime API</span>
-              <span class="tag pro">旗舰音质</span>
-            </div>
-            <p class="card-desc">
-              通过 WebSocket 持续发送原声，由服务端检测停顿并生成配音。
-            </p>
-            <div class="card-specs">
-              <span>推荐模型：gpt-realtime-2.1 / gpt-realtime-2.1-mini</span>
-            </div>
           </label>
-
-          <label class="engine-card" data-engine="openrouter-audio">
+          <label class="engine">
+            <span class="tile"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3.25l3-3.75H13M5.25 8l3 3.75H13M11 2.25l2 2-2 2M11 9.75l2 2-2 2" /></svg></span>
+            <span>
+              <b>OpenRouter 多模态同传</b>
+              <small>在本地分句后上传。只需一个 Key，可选语音合成、浏览器朗读或流式语音。</small>
+            </span>
+            <code>google/gemini-3.5-flash-lite</code>
             <input type="radio" name="engine" value="openrouter-audio" />
-            <div class="card-top">
-              <span class="card-title">OpenRouter 多模态同传</span>
-              <span class="tag openrouter">单 Key 直连</span>
-            </div>
-            <p class="card-desc">
-              本地分句后上传音频片段。支持<strong>流式语音</strong>、浏览器朗读或独立语音合成。
-            </p>
-            <div class="card-specs">
-              <span>推荐模型：google/gemini-3.5-flash-lite</span>
-            </div>
           </label>
-
-          <label class="engine-card" data-engine="openai-pipeline">
+          <label class="engine">
+            <span class="tile"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5 13.5 5.25 8 8 2.5 5.25zM2.5 8 8 10.75 13.5 8M2.5 10.75 8 13.5l5.5-2.75" /></svg></span>
+            <span>
+              <b>OpenAI 兼容流水线</b>
+              <small>分别配置语音识别、翻译和语音合成，可混用多家服务或本地模型。</small>
+            </span>
+            <code>任意兼容模型</code>
             <input type="radio" name="engine" value="openai-pipeline" />
-            <div class="card-top">
-              <span class="card-title">OpenAI 兼容流水线</span>
-              <span class="tag flex">任意模型</span>
-            </div>
-            <p class="card-desc">
-              分别配置语音识别、翻译与语音合成。可混用多家服务或本地模型。
-            </p>
-            <div class="card-specs">
-              <span>支持兼容 TTS 接口或零成本浏览器内置语音</span>
-            </div>
           </label>
         </div>
-      </section>
 
-      <!-- 2A. Gemini Live settings -->
-      <section id="section-gemini-live" class="panel engine-panel">
-        <div class="panel-head">
-          <h2>2. Gemini Live API 配置</h2>
-          <span class="hint">直连 WebSocket BidiGenerateContent。推荐专用翻译模型，也可填写 gemini-live-1 等对话模型</span>
-        </div>
-
-        <div class="form-grid">
-          <div class="field span-2">
-            <label for="gemini-api-key">Gemini API Key *</label>
-            <input id="gemini-api-key" type="password" placeholder="AIza..." autocomplete="off" />
-          </div>
-          <div class="field span-2">
-            <label for="gemini-base-url">WebSocket Base URL（支持反代地址）</label>
-            <input id="gemini-base-url" type="text" placeholder="wss://generativelanguage.googleapis.com" />
-          </div>
-          <div class="field">
-            <label for="gemini-model">模型名称</label>
-            <input id="gemini-model" type="text" placeholder="gemini-4-live-translate" />
-          </div>
-          <div class="field">
-            <label for="gemini-voice">同传配音音色</label>
-            <select id="gemini-voice"></select>
-          </div>
-          <div class="field checkbox-field">
-            <label>
+        <!-- Gemini Live -->
+        <div id="section-gemini-live" hidden>
+          <h2>Gemini Live API 配置</h2>
+          <div class="group">
+            <div class="row">
+              <label for="gemini-api-key">Gemini API Key<small>必填</small></label>
+              <input id="gemini-api-key" type="password" placeholder="AIza..." autocomplete="off" />
+            </div>
+            <div class="row">
+              <label for="gemini-base-url">WebSocket Base URL<small>支持反代地址</small></label>
+              <input id="gemini-base-url" type="text" placeholder="wss://generativelanguage.googleapis.com" />
+            </div>
+            <div class="row">
+              <label for="gemini-model">模型名称<small>推荐专用翻译模型，也可填写 gemini-live-1 等对话模型</small></label>
+              <input id="gemini-model" type="text" placeholder="gemini-4-live-translate" />
+            </div>
+            <div class="row">
+              <label for="gemini-voice">配音音色</label>
+              <select id="gemini-voice"></select>
+            </div>
+            <div class="row toggle">
+              <label for="gemini-transcription">返回原文和译文文字<small>用于视频上的悬浮条</small></label>
               <input id="gemini-transcription" type="checkbox" />
-              同时返回原文/译文实时文字转写（用于悬浮状态条显示）
-            </label>
-          </div>
-          <div class="field checkbox-field">
-            <label>
+            </div>
+            <div class="row toggle">
+              <label for="gemini-no-interruption">防打断<small>NO_INTERRUPTION，仅对话模型需要，专用翻译模型不使用此项</small></label>
               <input id="gemini-no-interruption" type="checkbox" />
-              开启防打断同传（NO_INTERRUPTION，仅对话模型需要，专用翻译模型不使用此项）
-            </label>
+            </div>
           </div>
         </div>
-      </section>
 
-      <!-- 2B. OpenAI Realtime settings -->
-      <section id="section-openai-realtime" class="panel engine-panel hidden">
-        <div class="panel-head">
-          <h2>2. OpenAI Realtime API 配置</h2>
-          <span class="hint">使用 GA 协议。旧版 Beta 协议仅供仍支持它的第三方中转使用</span>
-        </div>
-
-        <div class="form-grid">
-          <div class="field span-2">
-            <label for="oai-rt-api-key">OpenAI API Key *</label>
-            <input id="oai-rt-api-key" type="password" placeholder="sk-..." autocomplete="off" />
-          </div>
-          <div class="field span-2">
-            <label for="oai-rt-base-url">API Base URL（可填兼容中转地址）</label>
-            <input id="oai-rt-base-url" type="text" placeholder="https://api.openai.com/v1" />
-          </div>
-          <div class="field">
-            <label for="oai-rt-model">Realtime 模型</label>
-            <input id="oai-rt-model" type="text" placeholder="gpt-realtime-2.1" />
-          </div>
-          <div class="field">
-            <label for="oai-rt-voice">配音音色</label>
-            <select id="oai-rt-voice"></select>
-          </div>
-          <div class="field">
-            <label for="oai-rt-protocol">协议版本</label>
-            <select id="oai-rt-protocol">
-              <option value="ga">GA 正式版（推荐）</option>
-              <option value="beta">Beta 兼容版（仅旧中转，OpenAI 官方已停用）</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="oai-rt-auth-mode">鉴权方式</label>
-            <select id="oai-rt-auth-mode">
-              <option value="ephemeral">自动换取临时 Client Secret（推荐，失败时回退直连）</option>
-              <option value="direct">直接通过 WebSocket 子协议传递 Key</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="oai-rt-silence">服务端 VAD 断句静音时长（ms）</label>
-            <input id="oai-rt-silence" type="number" min="250" max="2000" step="50" />
-          </div>
-          <div class="field">
-            <label for="oai-rt-threshold">服务端 VAD 灵敏度（0.1 ~ 0.9）</label>
-            <input id="oai-rt-threshold" type="number" min="0.1" max="0.9" step="0.05" />
-          </div>
-          <div class="field span-2 checkbox-field">
-            <label>
+        <!-- OpenAI Realtime -->
+        <div id="section-openai-realtime" hidden>
+          <h2>OpenAI Realtime API 配置</h2>
+          <div class="group">
+            <div class="row">
+              <label for="oai-rt-api-key">OpenAI API Key<small>必填</small></label>
+              <input id="oai-rt-api-key" type="password" placeholder="sk-..." autocomplete="off" />
+            </div>
+            <div class="row">
+              <label for="oai-rt-base-url">API Base URL<small>可填兼容中转地址</small></label>
+              <input id="oai-rt-base-url" type="text" placeholder="https://api.openai.com/v1" />
+            </div>
+            <div class="row">
+              <label for="oai-rt-model">Realtime 模型<small>也可使用 gpt-realtime-2.1-mini</small></label>
+              <input id="oai-rt-model" type="text" placeholder="gpt-realtime-2.1" />
+            </div>
+            <div class="row">
+              <label for="oai-rt-voice">配音音色</label>
+              <select id="oai-rt-voice"></select>
+            </div>
+            <div class="row">
+              <label for="oai-rt-protocol">协议版本<small>OpenAI 官方已停用 Beta，仅供仍支持它的第三方中转使用</small></label>
+              <select id="oai-rt-protocol">
+                <option value="ga">GA 正式版（推荐）</option>
+                <option value="beta">Beta 兼容版（仅旧中转）</option>
+              </select>
+            </div>
+            <div class="row">
+              <label for="oai-rt-auth-mode">鉴权方式<small>换取临时 Client Secret 失败时，会回退为直接传递 Key</small></label>
+              <select id="oai-rt-auth-mode">
+                <option value="ephemeral">自动换取临时 Client Secret（推荐）</option>
+                <option value="direct">通过 WebSocket 子协议直接传递 Key</option>
+              </select>
+            </div>
+            <div class="row">
+              <label for="oai-rt-silence">断句静音时长<small>服务端 VAD，250 ~ 2000</small></label>
+              <span class="unit" data-unit="毫秒"><input id="oai-rt-silence" type="number" min="250" max="2000" step="50" /></span>
+            </div>
+            <div class="row">
+              <label for="oai-rt-threshold">语音检测灵敏度<small>服务端 VAD，0.1 ~ 0.9</small></label>
+              <input id="oai-rt-threshold" type="number" min="0.1" max="0.9" step="0.05" />
+            </div>
+            <div class="row toggle">
+              <label for="oai-rt-no-interruption">防打断<small>interrupt_response: false，确保译文完整播报</small></label>
               <input id="oai-rt-no-interruption" type="checkbox" />
-              开启防打断同传（interrupt_response: false，确保译文完整播报）
-            </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- OpenRouter multimodal audio -->
+        <div id="section-openrouter-audio" hidden>
+          <h2>OpenRouter 多模态同传配置</h2>
+          <div class="presets">
+            <span>一键填充</span>
+            <button type="button" class="pill" data-or-preset="gemini-tts">Gemini 翻译 + Gemini 配音（推荐）</button>
+            <button type="button" class="pill" data-or-preset="gemini-browser">Gemini 翻译 + 免费语音（省钱）</button>
+          </div>
+          <div class="group">
+            <div class="row">
+              <label for="or-api-key">OpenRouter API Key<small>必填，以 sk-or-v1- 开头</small></label>
+              <input id="or-api-key" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
+            </div>
+            <div class="row">
+              <label for="or-base-url">OpenRouter Base URL</label>
+              <input id="or-base-url" type="text" placeholder="https://openrouter.ai/api/v1" />
+            </div>
+            <div class="row">
+              <label for="or-model">多模态模型 ID<small>需支持音频输入。不支持 gpt-realtime、gemini-live 等实时模型</small></label>
+              <input id="or-model" type="text" placeholder="google/gemini-3.5-flash-lite" />
+            </div>
+            <div class="row">
+              <label for="or-output-mode">配音输出模式<small>原生流式语音需要能直接输出语音的模型</small></label>
+              <select id="or-output-mode">
+                <option value="text-api-tts">独立语音合成 /audio/speech（推荐）</option>
+                <option value="text-browser-tts">浏览器朗读（免费）</option>
+                <option value="native-audio">模型原生流式语音</option>
+              </select>
+            </div>
+            <div class="row">
+              <label for="or-tts-model">TTS 模型<small>仅独立语音合成模式使用</small></label>
+              <input id="or-tts-model" type="text" placeholder="google/gemini-3.8-flash-lite-tts" />
+            </div>
+            <div class="row">
+              <label for="or-voice">配音音色<small>需与语音模型匹配</small></label>
+              <select id="or-voice"></select>
+            </div>
+          </div>
+
+          <h2>分句速度</h2>
+          <div class="group">
+            <div class="row">
+              <div>
+                <span id="timing-summary"></span>
+                <small>片段越短，译文出现越早，也可能增加请求次数并切断长句。</small>
+              </div>
+              <div class="choice" role="group" aria-label="分句速度">
+                <button type="button" class="pill" data-timing="fast">低延迟</button>
+                <button type="button" class="pill" data-timing="balanced">均衡</button>
+                <button type="button" class="pill" data-timing="long">长句</button>
+              </div>
+            </div>
+            <details>
+              <summary>
+                高级分句参数
+                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 4.5 10 8l-3.5 3.5" /></svg>
+              </summary>
+              <div class="row">
+                <label for="or-vad-silence">断句静音时长<small>250 ~ 2000</small></label>
+                <span class="unit" data-unit="毫秒"><input id="or-vad-silence" type="number" min="250" max="2000" step="50" /></span>
+              </div>
+              <div class="row">
+                <label for="or-vad-max">最长片段<small>连续说话超过此时长时强制切分，2500 ~ 15000</small></label>
+                <span class="unit" data-unit="毫秒"><input id="or-vad-max" type="number" min="2500" max="15000" step="500" /></span>
+              </div>
+              <div class="row">
+                <label for="or-vad-min">最短有效人声<small>150 ~ 1500</small></label>
+                <span class="unit" data-unit="毫秒"><input id="or-vad-min" type="number" min="150" max="1500" step="50" /></span>
+              </div>
+              <div class="row">
+                <label for="or-vad-threshold">能量阈值<small>0.001 ~ 0.08，越小越灵敏</small></label>
+                <input id="or-vad-threshold" type="number" min="0.001" max="0.08" step="0.0005" />
+              </div>
+            </details>
+          </div>
+          <p class="note">测试会发送内置英语样音并请求中文翻译，可能产生模型费用。</p>
+        </div>
+
+        <!-- OpenAI-compatible pipeline -->
+        <div id="section-openai-pipeline" hidden>
+          <h2>OpenAI 兼容流水线配置</h2>
+          <div class="presets">
+            <span>一键填充</span>
+            <button type="button" class="pill" data-preset="openai">OpenAI 识别翻译 + 免费语音</button>
+            <button type="button" class="pill" data-preset="groq-deepseek">Groq 识别 + DeepSeek + 免费语音</button>
+            <button type="button" class="pill" data-preset="siliconflow">硅基流动（SenseVoice + Qwen）</button>
+          </div>
+          <div class="group">
+            <div class="row">
+              <label for="pipe-base-url">默认 Base URL<small>OpenAI 兼容接口</small></label>
+              <input id="pipe-base-url" type="text" placeholder="https://api.openai.com/v1" />
+            </div>
+            <div class="row">
+              <label for="pipe-api-key">默认 API Key<small>仅同源接口可复用</small></label>
+              <input id="pipe-api-key" type="password" placeholder="sk-..." autocomplete="off" />
+            </div>
+            <div class="row">
+              <label for="pipe-asr-model">语音识别模型<small>ASR</small></label>
+              <input id="pipe-asr-model" type="text" placeholder="gpt-transcribe / whisper-large-v3-turbo" />
+            </div>
+            <div class="row">
+              <label for="pipe-llm-model">文本翻译模型<small>LLM</small></label>
+              <input id="pipe-llm-model" type="text" placeholder="gpt-6-luna / deepseek-flash" />
+            </div>
+            <div class="row">
+              <label for="pipe-tts-provider">语音合成方式<small>OpenAI 官方的语音合成接口将于 2027-01-06 停用</small></label>
+              <select id="pipe-tts-provider">
+                <option value="openai-api">OpenAI 兼容 /audio/speech 接口</option>
+                <option value="browser-speech">浏览器内置语音（免费）</option>
+              </select>
+            </div>
+            <div class="row">
+              <label for="pipe-tts-model">语音合成模型<small>TTS，浏览器内置语音不使用此项</small></label>
+              <input id="pipe-tts-model" type="text" placeholder="如 FunAudioLLM/CosyVoice2-0.5B" />
+            </div>
+            <div class="row">
+              <label for="pipe-tts-voice">语音合成音色</label>
+              <input id="pipe-tts-voice" type="text" placeholder="coral / alloy" />
+            </div>
+            <details>
+              <summary>
+                各阶段独立接口
+                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 4.5 10 8l-3.5 3.5" /></svg>
+              </summary>
+              <p class="note">混用不同厂商时填写。地址留空则复用默认接口，不同站点须填写独立 Key。</p>
+              <div class="row">
+                <label for="pipe-asr-url">语音识别 Base URL</label>
+                <input id="pipe-asr-url" type="text" placeholder="如 https://api.groq.com/openai/v1" />
+              </div>
+              <div class="row">
+                <label for="pipe-asr-key">语音识别 API Key</label>
+                <input id="pipe-asr-key" type="password" placeholder="不同站点须填写" autocomplete="off" />
+              </div>
+              <div class="row">
+                <label for="pipe-llm-url">文本翻译 Base URL</label>
+                <input id="pipe-llm-url" type="text" placeholder="如 https://api.deepseek.com/v1" />
+              </div>
+              <div class="row">
+                <label for="pipe-llm-key">文本翻译 API Key</label>
+                <input id="pipe-llm-key" type="password" placeholder="不同站点须填写" autocomplete="off" />
+              </div>
+              <div class="row">
+                <label for="pipe-tts-url">语音合成 Base URL</label>
+                <input id="pipe-tts-url" type="text" placeholder="留空复用默认地址" />
+              </div>
+              <div class="row">
+                <label for="pipe-tts-key">语音合成 API Key</label>
+                <input id="pipe-tts-key" type="password" placeholder="不同站点须填写" autocomplete="off" />
+              </div>
+            </details>
+            <details>
+              <summary>
+                高级分句参数
+                <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 4.5 10 8l-3.5 3.5" /></svg>
+              </summary>
+              <div class="row">
+                <label for="pipe-vad-silence">断句静音时长<small>250 ~ 2000</small></label>
+                <span class="unit" data-unit="毫秒"><input id="pipe-vad-silence" type="number" min="250" max="2000" step="50" /></span>
+              </div>
+              <div class="row">
+                <label for="pipe-vad-max">最长片段<small>连续说话超过此时长时强制切分，2500 ~ 15000</small></label>
+                <span class="unit" data-unit="毫秒"><input id="pipe-vad-max" type="number" min="2500" max="15000" step="500" /></span>
+              </div>
+              <div class="row">
+                <label for="pipe-vad-min">最短有效人声<small>150 ~ 1500</small></label>
+                <span class="unit" data-unit="毫秒"><input id="pipe-vad-min" type="number" min="150" max="1500" step="50" /></span>
+              </div>
+              <div class="row">
+                <label for="pipe-vad-threshold">能量阈值<small>0.001 ~ 0.08，越小越灵敏</small></label>
+                <input id="pipe-vad-threshold" type="number" min="0.001" max="0.08" step="0.0005" />
+              </div>
+            </details>
           </div>
         </div>
       </section>
 
-      <!-- 2C. OpenRouter Multimodal Audio settings -->
-      <section id="section-openrouter-audio" class="panel engine-panel hidden">
-        <div class="panel-head">
-          <h2>2. OpenRouter 多模态语音同传配置</h2>
-          <div class="preset-bar">
-            <span class="hint">推荐方案一键填充：</span>
-            <button type="button" class="chip" data-or-preset="gemini-tts">Gemini 翻译 + Gemini 配音（推荐）</button>
-            <button type="button" class="chip" data-or-preset="gemini-browser">Gemini 翻译 + 免费语音（省钱）</button>
-          </div>
-        </div>
-
-        <div class="form-grid">
-          <div class="field span-2">
-            <label for="or-api-key">OpenRouter API Key *（以 sk-or-v1- 开头）</label>
-            <input id="or-api-key" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
-          </div>
-          <div class="field span-2">
-            <label for="or-base-url">OpenRouter Base URL</label>
-            <input id="or-base-url" type="text" placeholder="https://openrouter.ai/api/v1" />
-          </div>
-          <div class="field">
-            <label for="or-model">多模态模型 ID</label>
-            <input id="or-model" type="text" placeholder="google/gemini-3.5-flash-lite" />
-          </div>
-          <div class="field">
-            <label for="or-output-mode">配音输出模式</label>
-            <select id="or-output-mode">
-              <option value="text-api-tts">多模态音频直译 + OpenRouter /audio/speech TTS（推荐）</option>
-              <option value="text-browser-tts">多模态音频直译 + 浏览器内置语音</option>
-              <option value="native-audio">模型原生流式语音直出（需支持音频输出的模型）</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="or-voice">配音音色（需与语音模型匹配）</label>
-            <select id="or-voice"></select>
-          </div>
-          <div class="field">
-            <label for="or-tts-model">TTS 模型（仅 /audio/speech 模式使用）</label>
-            <input id="or-tts-model" type="text" placeholder="google/gemini-3.8-flash-lite-tts" />
-          </div>
-        </div>
-
-        <div class="preset-bar mt-12">
-          <span class="hint">分句速度</span>
-          <button type="button" class="chip" data-timing="fast">低延迟 · 2.5 秒</button>
-          <button type="button" class="chip" data-timing="balanced">均衡 · 3 秒</button>
-          <button type="button" class="chip" data-timing="long">长句 · 5.5 秒</button>
-          <span id="timing-summary" class="hint"></span>
-        </div>
-        <p class="hint mt-12">片段越短，发起请求越早，也可能增加请求次数并切断长句。测试会发送内置英语样音并请求中文翻译，可能产生模型费用。</p>
-        <details class="advanced-box">
-          <summary>高级：客户端 VAD 分句调优</summary>
-          <div class="form-grid mt-12">
-            <div class="field">
-              <label for="or-vad-silence">断句静音时长（ms）</label>
-              <input id="or-vad-silence" type="number" min="250" max="2000" step="50" />
-            </div>
-            <div class="field">
-              <label for="or-vad-max">最长连续片段强制切分（ms）</label>
-              <input id="or-vad-max" type="number" min="2500" max="15000" step="500" />
-            </div>
-            <div class="field">
-              <label for="or-vad-min">最短有效人声时长（ms）</label>
-              <input id="or-vad-min" type="number" min="150" max="1500" step="50" />
-            </div>
-            <div class="field">
-              <label for="or-vad-threshold">VAD 能量阈值（0.001 ~ 0.08，越小越灵敏）</label>
-              <input id="or-vad-threshold" type="number" min="0.001" max="0.08" step="0.0005" />
-            </div>
-          </div>
-        </details>
-      </section>
-
-      <!-- 2D. OpenAI-Compatible Pipeline settings -->
-      <section id="section-openai-pipeline" class="panel engine-panel hidden">
-        <div class="panel-head">
-          <h2>2. OpenAI 兼容流水线配置（ASR → LLM → TTS）</h2>
-          <div class="preset-bar">
-            <span class="hint">快捷填充：</span>
-            <button type="button" class="chip" data-preset="openai">OpenAI 识别翻译 + 免费语音</button>
-            <button type="button" class="chip" data-preset="groq-deepseek">Groq ASR + DeepSeek + 免费语音</button>
-            <button type="button" class="chip" data-preset="siliconflow">硅基流动（SenseVoice + Qwen）</button>
-          </div>
-        </div>
-
-        <div class="form-grid">
-          <div class="field span-2">
-            <label for="pipe-base-url">默认 OpenAI 兼容 Base URL</label>
-            <input id="pipe-base-url" type="text" placeholder="https://api.openai.com/v1" />
-          </div>
-          <div class="field span-2">
-            <label for="pipe-api-key">默认 API Key（仅同源接口可复用）</label>
-            <input id="pipe-api-key" type="password" placeholder="sk-..." autocomplete="off" />
-          </div>
-
-          <div class="field">
-            <label for="pipe-asr-model">语音识别模型（ASR）</label>
-            <input id="pipe-asr-model" type="text" placeholder="gpt-transcribe / whisper-large-v3-turbo" />
-          </div>
-          <div class="field">
-            <label for="pipe-llm-model">文本翻译模型（LLM）</label>
-            <input id="pipe-llm-model" type="text" placeholder="gpt-6-luna / deepseek-flash" />
-          </div>
-
-          <div class="field">
-            <label for="pipe-tts-provider">语音合成引擎（TTS）</label>
-            <select id="pipe-tts-provider">
-              <option value="openai-api">OpenAI 兼容 /audio/speech 接口（OpenAI 官方将于 2027-01-06 停用）</option>
-              <option value="browser-speech">浏览器内置语音 SpeechSynthesis（零费用）</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="pipe-tts-model">TTS 模型</label>
-            <input id="pipe-tts-model" type="text" placeholder="如 FunAudioLLM/CosyVoice2-0.5B" />
-          </div>
-          <div class="field">
-            <label for="pipe-tts-voice">TTS 音色</label>
-            <input id="pipe-tts-voice" type="text" placeholder="coral / alloy" />
-          </div>
-        </div>
-
-        <details class="advanced-box">
-          <summary>高级：分阶段独立接口（混搭不同厂商）与客户端 VAD 参数</summary>
-          <div class="form-grid mt-12">
-            <div class="field">
-              <label for="pipe-asr-url">独立 ASR Base URL（留空复用默认）</label>
-              <input id="pipe-asr-url" type="text" placeholder="如 https://api.groq.com/openai/v1" />
-            </div>
-            <div class="field">
-              <label for="pipe-asr-key">独立 ASR API Key</label>
-              <input id="pipe-asr-key" type="password" placeholder="不同站点须填写独立 Key" autocomplete="off" />
-            </div>
-            <div class="field">
-              <label for="pipe-llm-url">独立 LLM Base URL</label>
-              <input id="pipe-llm-url" type="text" placeholder="如 https://api.deepseek.com/v1" />
-            </div>
-            <div class="field">
-              <label for="pipe-llm-key">独立 LLM API Key</label>
-              <input id="pipe-llm-key" type="password" placeholder="不同站点须填写独立 Key" autocomplete="off" />
-            </div>
-            <div class="field">
-              <label for="pipe-tts-url">独立 TTS Base URL</label>
-              <input id="pipe-tts-url" type="text" placeholder="留空复用默认 URL" />
-            </div>
-            <div class="field">
-              <label for="pipe-tts-key">独立 TTS API Key</label>
-              <input id="pipe-tts-key" type="password" placeholder="不同站点须填写独立 Key" autocomplete="off" />
-            </div>
-            <div class="field">
-              <label for="pipe-vad-silence">VAD 断句静音（ms）</label>
-              <input id="pipe-vad-silence" type="number" min="250" max="2000" step="50" />
-            </div>
-            <div class="field">
-              <label for="pipe-vad-max">最长连续片段强制切分（ms）</label>
-              <input id="pipe-vad-max" type="number" min="2500" max="15000" step="500" />
-            </div>
-            <div class="field">
-              <label for="pipe-vad-min">最短有效人声时长（ms）</label>
-              <input id="pipe-vad-min" type="number" min="150" max="1500" step="50" />
-            </div>
-            <div class="field">
-              <label for="pipe-vad-threshold">VAD 能量阈值（0.001 ~ 0.08，越小越灵敏）</label>
-              <input id="pipe-vad-threshold" type="number" min="0.001" max="0.08" step="0.0005" />
-            </div>
-          </div>
-        </details>
-      </section>
-
-      <!-- 3. Translation & Audio preferences -->
-      <section class="panel">
-        <div class="panel-head">
-          <h2>3. 同传风格、术语表与混音偏好</h2>
-        </div>
-
-        <div class="form-grid">
-          <div class="field">
+      <section class="view" data-view="language" hidden>
+        <header>
+          <h1>语言与风格</h1>
+          <p>更改在下次开启同传时生效。</p>
+        </header>
+        <div class="group">
+          <div class="row">
             <label for="opt-source-lang">视频原语言</label>
             <select id="opt-source-lang"></select>
           </div>
-          <div class="field">
+          <div class="row">
             <label for="opt-target-lang">同传目标语言</label>
             <select id="opt-target-lang"></select>
           </div>
-          <div class="field">
-            <label for="opt-style">口译表达风格</label>
+          <div class="row">
+            <label for="opt-style">口译风格<small>紧凑同传更易跟上视频节奏，自然配音更口语化，忠实准确会保留技术细节、数字和专有名词</small></label>
             <select id="opt-style">
-              <option value="concise">紧凑同传（推荐，精炼不拖沓，更易跟上视频节奏）</option>
-              <option value="natural">自然配音（口语化表达，听感更流畅）</option>
-              <option value="literal">忠实准确（保留技术细节、数字和专有名词）</option>
+              <option value="concise">紧凑同传（推荐）</option>
+              <option value="natural">自然配音</option>
+              <option value="literal">忠实准确</option>
             </select>
           </div>
-          <div class="field">
-            <label for="opt-speech-rate">默认配音语速（0.8x ~ 1.5x）</label>
-            <input id="opt-speech-rate" type="number" min="0.8" max="1.5" step="0.02" />
-          </div>
-
-          <div class="field">
-            <label for="opt-orig-vol">视频原声音量（0 ~ 1）</label>
-            <input id="opt-orig-vol" type="number" min="0" max="1" step="0.05" />
-          </div>
-          <div class="field">
-            <label for="opt-duck-vol">配音时原声闪避至（0 ~ 0.6）</label>
-            <input id="opt-duck-vol" type="number" min="0" max="0.6" step="0.02" />
-          </div>
-          <div class="field">
-            <label for="opt-dub-vol">配音输出音量（0 ~ 2）</label>
-            <input id="opt-dub-vol" type="number" min="0" max="2" step="0.05" />
-          </div>
-
-          <div class="field checkbox-field">
-            <label>
-              <input id="opt-auto-ducking" type="checkbox" />
-              配音播报时自动平滑压低视频原声（Smart Auto-Ducking）
-            </label>
-          </div>
-          <div class="field checkbox-field">
-            <label>
-              <input id="opt-auto-catchup" type="checkbox" />
-              队列积压超过 3 秒时自动轻微加速追赶进度
-            </label>
-          </div>
-          <div class="field checkbox-field">
-            <label>
-              <input id="opt-show-overlay" type="checkbox" />
-              在视频页面显示可拖拽的同传状态悬浮条（支持全屏）
-            </label>
-          </div>
-          <div class="field checkbox-field">
-            <label>
-              <input id="opt-show-overlay-transcript" type="checkbox" />
-              在悬浮条中同时显示最新译文/原文对照文字
-            </label>
-          </div>
-
-          <div class="field span-2 checkbox-field">
-            <label>
-              <input id="opt-capture-muted" type="checkbox" />
-              播放器静音时继续翻译
-            </label>
-            <span class="hint">同传开启时，插件会尝试读取静音视频的音轨并发送到所选模型，可能产生费用。若直采不可用，请先将插件的「视频原声」调至 0%，再取消播放器静音。</span>
-          </div>
-
-          <div class="field span-2">
-            <label for="opt-glossary">领域上下文 / 专有名词术语表（可选）</label>
+          <div class="row stacked">
+            <label for="opt-glossary">领域背景和术语表<small>可选。说明视频主题，以及专有名词的译法</small></label>
             <textarea
               id="opt-glossary"
-              rows="3"
+              rows="5"
               placeholder="例如：这是关于 Kubernetes 和 LLM 推理优化的技术演讲；将 KV Cache 保留英文，将 Prefill 译为预填充。"
             ></textarea>
           </div>
         </div>
+      </section>
 
-        <div class="footer-actions">
-          <button id="reset-btn" class="btn danger-ghost">恢复默认配置</button>
-          <div class="right-group">
-            <button id="test-btn-bottom" class="btn secondary">测试连通性</button>
-            <button id="save-btn-bottom" class="btn primary">保存配置</button>
+      <section class="view" data-view="audio" hidden>
+        <header>
+          <h1>声音</h1>
+          <p>保存后立即生效，包括正在进行的同传。</p>
+        </header>
+        <h2>音量</h2>
+        <div class="group">
+          <div class="row">
+            <label for="opt-dub-vol">配音音量</label>
+            <span class="slider"><input id="opt-dub-vol" type="range" min="0" max="2" step="0.01" /><output for="opt-dub-vol"></output></span>
+          </div>
+          <div class="row">
+            <label for="opt-orig-vol">视频原声音量</label>
+            <span class="slider"><input id="opt-orig-vol" type="range" min="0" max="1" step="0.01" /><output for="opt-orig-vol"></output></span>
+          </div>
+          <div class="row toggle">
+            <label for="opt-auto-ducking">配音时压低原声<small>播放配音时平滑降低视频原声，播完后恢复</small></label>
+            <input id="opt-auto-ducking" type="checkbox" />
+          </div>
+          <div class="row">
+            <label for="opt-duck-vol">压低后的原声音量</label>
+            <span class="slider"><input id="opt-duck-vol" type="range" min="0" max="0.6" step="0.01" /><output for="opt-duck-vol"></output></span>
+          </div>
+        </div>
+        <h2>语速</h2>
+        <div class="group">
+          <div class="row">
+            <label for="opt-speech-rate">默认配音语速</label>
+            <span class="slider"><input id="opt-speech-rate" type="range" min="0.8" max="1.5" step="0.01" data-format="rate" /><output for="opt-speech-rate"></output></span>
+          </div>
+          <div class="row toggle">
+            <label for="opt-auto-catchup">自动追赶进度<small>配音积压超过 3 秒时加速播放，积压越多越快，最高 1.8 倍</small></label>
+            <input id="opt-auto-catchup" type="checkbox" />
+          </div>
+        </div>
+        <h2>静音播放</h2>
+        <div class="group">
+          <div class="row toggle">
+            <label for="opt-capture-muted">播放器静音时继续翻译<small>同传开启时，插件会尝试读取静音视频的音轨并发送到所选模型，可能产生费用。若直采不可用，请先将插件的「视频原声」调至 0%，再取消播放器静音。</small></label>
+            <input id="opt-capture-muted" type="checkbox" />
           </div>
         </div>
       </section>
-    </div>
+
+      <section class="view" data-view="general" hidden>
+        <header>
+          <h1>悬浮条与重置</h1>
+        </header>
+        <h2>视频悬浮条</h2>
+        <div class="group">
+          <div class="row toggle">
+            <label for="opt-show-overlay">在视频页面显示悬浮条<small>可拖拽，支持全屏</small></label>
+            <input id="opt-show-overlay" type="checkbox" />
+          </div>
+          <div class="row toggle">
+            <label for="opt-show-overlay-transcript">显示最新译文和原文</label>
+            <input id="opt-show-overlay-transcript" type="checkbox" />
+          </div>
+        </div>
+        <h2>重置</h2>
+        <div class="group">
+          <div class="row toggle">
+            <div>恢复默认配置<small>清空所有密钥并恢复默认设置。点击后立即生效，无法撤销。外观不受影响。</small></div>
+            <button id="reset-btn" type="button" class="btn danger">恢复默认配置</button>
+          </div>
+        </div>
+      </section>
+
+      <div id="toast" class="toast" hidden>
+        <div>
+          <p id="toast-text" role="status"></p>
+          <audio id="test-preview" controls hidden aria-label="试听测试配音"></audio>
+        </div>
+        <button id="toast-close" type="button" class="icon-btn" aria-label="关闭提示">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7" /></svg>
+        </button>
+      </div>
+    </main>
 
     <script src="options.js"></script>
   </body>

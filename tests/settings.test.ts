@@ -101,7 +101,7 @@ describe('Configuration and endpoint isolation', () => {
   it('clears stale preset keys and saves a manually entered threshold without re-migrating it', async () => {
     const element = () => ({
       value: '', checked: false, dataset: {} as Record<string, string>,
-      classList: { toggle: vi.fn() }, appendChild: vi.fn(), scrollIntoView: vi.fn(),
+      classList: { contains: () => false }, appendChild: vi.fn(),
       events: {} as Record<string, () => void>,
       addEventListener(type: string, handler: () => void) { this.events[type] = handler; },
     });
@@ -115,9 +115,9 @@ describe('Configuration and endpoint isolation', () => {
     const preset = element();
     preset.dataset.preset = 'siliconflow';
     vi.stubGlobal('document', {
-      getElementById: field, createElement: element,
+      getElementById: field, createElement: element, addEventListener: vi.fn(),
       querySelectorAll: (q: string) => q === 'input[name="engine"]' ? [radio]
-        : q === '.chip[data-preset]' ? [preset] : [],
+        : q === '[data-preset]' ? [preset] : [],
     });
     const initial = structuredClone(DEFAULT_SETTINGS);
     initial.engine = 'openai-pipeline';

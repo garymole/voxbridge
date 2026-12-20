@@ -4,71 +4,32 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>VoxBridge 控制面板</title>
+    <!-- Runs before first paint, so a saved theme never flashes. -->
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="theme.css" />
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
     <div class="app">
-      <header class="header">
-        <div class="brand">
-          <img src="icons/icon48.png" alt="VoxBridge" class="logo" />
-          <div>
-            <h1>VoxBridge</h1>
-            <p class="subtitle">视频实时语音同传</p>
-          </div>
-        </div>
-        <div class="header-right">
-          <span id="status-pill" class="status-pill idle">待机</span>
-          <button id="open-options-btn" class="icon-btn" title="模型与高级设置">
-            ⚙ 设置
-          </button>
-        </div>
+      <header>
+        <img src="icons/icon48.png" alt="" class="logo" />
+        <h1>VoxBridge</h1>
+        <span id="status-pill" class="status-pill idle">待机</span>
+        <button id="open-options-btn" type="button" class="icon-btn" title="模型与高级设置" aria-label="设置">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5h6M12 5h1.5M2.5 11H4M7.5 11h6" /><circle cx="10.25" cy="5" r="1.75" /><circle cx="5.75" cy="11" r="1.75" /></svg>
+        </button>
       </header>
 
       <div id="missing-key-banner" class="banner warning hidden">
         <span id="missing-key-text">尚未配置当前引擎的 API Key</span>
-        <button id="banner-config-btn" class="banner-btn">立即配置</button>
+        <button id="banner-config-btn" type="button" class="btn">立即配置</button>
       </div>
 
       <div id="error-banner" class="banner error hidden"></div>
 
-      <section class="hero-card">
-        <div class="tab-meta">
-          <span class="tab-label">当前引擎</span>
-          <span id="engine-badge" class="engine-badge">Gemini Live</span>
-        </div>
-        <button id="toggle-btn" class="primary-btn start" disabled>
-          <span id="toggle-btn-label">开始实时语音同传</span>
-        </button>
-        <div class="telemetry-row">
-          <div class="meter-block">
-            <div class="meter-head">
-              <span id="capture-source">标签页输入</span>
-              <span id="latency-text" class="metric-val">延迟 --</span>
-            </div>
-            <div class="meter-track">
-              <div id="input-meter" class="meter-fill input"></div>
-            </div>
-          </div>
-          <div class="meter-block">
-            <div class="meter-head">
-              <span>同传配音</span>
-              <span id="queue-text" class="metric-val">队列 0.0s</span>
-            </div>
-            <div class="meter-track">
-              <div id="output-meter" class="meter-fill output"></div>
-            </div>
-          </div>
-        </div>
-        <div id="latency-detail" class="latency-detail" hidden></div>
-        <div class="quick-actions-row">
-          <span id="segments-text" class="mini-stat">已同传 0 句</span>
-          <button id="clear-queue-btn" class="ghost-btn" disabled>清空队列追赶</button>
-        </div>
-      </section>
-
-      <section class="card compact-grid">
+      <section>
         <div class="field">
-          <label id="engine-label" for="engine-select">推理引擎</label>
+          <label for="engine-select">引擎</label>
           <select id="engine-select">
             <option value="gemini-live">Gemini Live（端到端实时）</option>
             <option value="openai-realtime">OpenAI Realtime（端到端实时）</option>
@@ -76,82 +37,77 @@
             <option value="openai-pipeline">OpenAI 兼容流水线（ASR+LLM+TTS）</option>
           </select>
         </div>
-        <div class="lang-row">
-          <div class="field">
-            <label for="source-lang">视频原语言</label>
-            <select id="source-lang"></select>
-          </div>
-          <span class="arrow">→</span>
-          <div class="field">
-            <label for="target-lang">同传目标语言</label>
-            <select id="target-lang"></select>
-          </div>
+        <div class="field">
+          <span>语言</span>
+          <select id="source-lang" aria-label="视频原语言"></select>
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9.5 4.5 13 8l-3.5 3.5" /></svg>
+          <select id="target-lang" aria-label="同传目标语言"></select>
         </div>
+        <p id="locked-hint" class="locked" hidden>停止同传后可切换引擎和语言</p>
       </section>
 
-      <section class="card mixer-card">
-        <div class="section-title">
-          <span>实时混音台</span>
-          <label class="switch-inline">
-            <input type="checkbox" id="auto-ducking" />
-            <span>智能闪避原声</span>
-          </label>
-        </div>
-
-        <div class="slider-grid">
-          <div class="slider-row">
-            <div class="slider-label">
+      <section>
+        <button id="toggle-btn" type="button" class="btn main-btn start" disabled>
+          <svg class="icon start-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.6v8.8a.6.6 0 0 0 .9.5l7.2-4.4a.6.6 0 0 0 0-1L5.9 3.1a.6.6 0 0 0-.9.5z" /></svg>
+          <svg class="icon stop-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" /></svg>
+          <span id="toggle-btn-label">开始实时语音同传</span>
+        </button>
+        <div class="meters">
+          <div>
+            <div class="meter-head">
+              <span id="capture-source">标签页输入</span>
+              <span id="latency-text">延迟 --</span>
+            </div>
+            <div class="meter-track"><div id="input-meter" class="meter-fill"></div></div>
+          </div>
+          <div>
+            <div class="meter-head">
               <span>同传配音</span>
-              <span id="dub-vol-val">115%</span>
+              <span id="queue-text">队列 0.0s</span>
             </div>
-            <input id="dub-vol" type="range" min="0" max="2" step="0.05" />
-          </div>
-
-          <div class="slider-row">
-            <div class="slider-label">
-              <span>视频原声</span>
-              <span id="orig-vol-val">75%</span>
-            </div>
-            <input id="orig-vol" type="range" min="0" max="1" step="0.05" />
-          </div>
-
-          <div class="slider-row">
-            <div class="slider-label">
-              <span>闪避原声</span>
-              <span id="duck-vol-val">12%</span>
-            </div>
-            <input id="duck-vol" type="range" min="0" max="0.6" step="0.02" />
-          </div>
-
-          <div class="slider-row">
-            <div class="slider-label">
-              <span>配音语速</span>
-              <span id="rate-val">1.08x</span>
-            </div>
-            <input id="speech-rate" type="range" min="0.8" max="1.5" step="0.02" />
+            <div class="meter-track"><div id="output-meter" class="meter-fill output"></div></div>
           </div>
         </div>
-
-        <div class="toggle-footer">
-          <label class="switch-inline" title="同传开启时，静音视频的音轨仍会发送到所选模型">
-            <input type="checkbox" id="capture-muted" />
-            <span>静音时继续翻译</span>
-          </label>
-          <label class="switch-inline">
-            <input type="checkbox" id="show-overlay" />
-            <span>显示悬浮条</span>
-          </label>
+        <div id="latency-detail" class="latency-detail" hidden></div>
+        <div class="progress">
+          <span id="segments-text" title="未译出：多次请求失败后跳过的内容。无译文：模型没有返回译文，可能是音乐或噪声，也可能是模型漏译。">已同传 0 句</span>
+          <button id="clear-queue-btn" type="button" class="btn" disabled>清空队列追赶</button>
         </div>
       </section>
 
-      <section class="card transcript-card">
-        <div class="section-title">
-          <span>实时同传监视器</span>
-        </div>
-        <div id="translated-preview" class="translated-preview">
-          点击上方按钮后，将在当前视频页开启实时同声传译配音。
-        </div>
+      <section>
+        <h2>最新译文</h2>
+        <div id="translated-preview" class="translated-preview">点击上方按钮后，将在当前视频页开启实时同声传译配音。</div>
         <div id="source-preview" class="source-preview"></div>
+      </section>
+
+      <section>
+        <h2>混音</h2>
+        <div class="slider">
+          <label for="dub-vol">同传配音</label>
+          <input id="dub-vol" type="range" min="0" max="2" step="0.05" />
+          <output id="dub-vol-val" for="dub-vol"></output>
+        </div>
+        <div class="slider">
+          <label for="orig-vol">视频原声</label>
+          <input id="orig-vol" type="range" min="0" max="1" step="0.05" />
+          <output id="orig-vol-val" for="orig-vol"></output>
+        </div>
+        <div class="slider">
+          <label for="duck-vol">闪避原声</label>
+          <input id="duck-vol" type="range" min="0" max="0.6" step="0.02" />
+          <output id="duck-vol-val" for="duck-vol"></output>
+        </div>
+        <div class="slider">
+          <label for="speech-rate">配音语速</label>
+          <input id="speech-rate" type="range" min="0.8" max="1.5" step="0.02" />
+          <output id="rate-val" for="speech-rate"></output>
+        </div>
+        <div class="toggles">
+          <label class="pill"><input id="auto-ducking" type="checkbox" />智能闪避原声</label>
+          <label class="pill" title="同传开启时，静音视频的音轨仍会发送到所选模型"><input id="capture-muted" type="checkbox" />静音时继续翻译</label>
+          <label class="pill"><input id="show-overlay" type="checkbox" />显示悬浮条</label>
+        </div>
       </section>
     </div>
 

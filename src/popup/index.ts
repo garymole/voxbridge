@@ -1,4 +1,4 @@
-import { addOption, byId } from '../shared/dom';
+import { addOption, byId, paintSlider } from '../shared/dom';
 import { allowModelHosts } from '../shared/endpoints';
 import type {
   BackgroundRequest,
@@ -21,26 +21,18 @@ import {
 } from '../shared/types';
 import { errorMessage, isRestrictedPage, RESTRICTED_PAGE_ERROR } from '../shared/util';
 
-const ENGINE_LABELS: Record<EngineId, string> = {
-  'gemini-live': 'Gemini Live · 原生语音',
-  'openai-realtime': 'OpenAI Realtime · 原生语音',
-  'openrouter-audio': 'OpenRouter · 多模态同传',
-  'openai-pipeline': 'ASR + LLM + TTS 流水线',
-};
-
 const statusPill = byId<HTMLSpanElement>('status-pill');
 const openOptionsBtn = byId<HTMLButtonElement>('open-options-btn');
 const missingKeyBanner = byId<HTMLDivElement>('missing-key-banner');
 const missingKeyText = byId<HTMLSpanElement>('missing-key-text');
 const bannerConfigBtn = byId<HTMLButtonElement>('banner-config-btn');
 const errorBanner = byId<HTMLDivElement>('error-banner');
-const engineBadge = byId<HTMLSpanElement>('engine-badge');
 const toggleBtn = byId<HTMLButtonElement>('toggle-btn');
 const toggleBtnLabel = byId<HTMLSpanElement>('toggle-btn-label');
 const inputMeter = byId<HTMLDivElement>('input-meter');
 const outputMeter = byId<HTMLDivElement>('output-meter');
 const latencyDetail = byId<HTMLDivElement>('latency-detail');
-const engineLabel = byId<HTMLLabelElement>('engine-label');
+const lockedHint = byId('locked-hint');
 const latencyText = byId<HTMLSpanElement>('latency-text');
 const queueText = byId<HTMLSpanElement>('queue-text');
 const segmentsText = byId<HTMLSpanElement>('segments-text');
@@ -82,9 +74,7 @@ const percent = (value: number) => `${Math.round(value * 100)}%`;
 
 function renderSettings(settings: AppSettings): void {
   const active = currentState.tabId !== null;
-  const engine = active ? currentState.engine : settings.engine;
-  engineSelect.value = engine;
-  engineBadge.textContent = ENGINE_LABELS[engine];
+  engineSelect.value = active ? currentState.engine : settings.engine;
   sourceLangSelect.value = active ? currentState.sourceLanguage : settings.translation.sourceLanguage;
   targetLangSelect.value = active ? currentState.targetLanguage : settings.translation.targetLanguage;
 
@@ -99,7 +89,8 @@ function renderSettings(settings: AppSettings): void {
   duckVolVal.textContent = percent(settings.audio.duckedOriginalVolume);
 
   speechRateInput.value = String(settings.audio.speechRate);
-  rateVal.textContent = `${settings.audio.speechRate.toFixed(2)}x`;
+  rateVal.textContent = `${settings.audio.speechRate.toFixed(2)}×`;
+  [dubVolInput, origVolInput, duckVolInput, speechRateInput].forEach(paintSlider);
 
   showOverlayCheckbox.checked = settings.translation.showOverlay;
   captureMutedCheckbox.checked = settings.audio.captureMutedVideo;
@@ -115,7 +106,7 @@ function renderState(state: SessionState): void {
   const isActive = state.tabId !== null;
   if (changedSession && currentSettings) renderSettings(currentSettings);
   engineSelect.disabled = sourceLangSelect.disabled = targetLangSelect.disabled = isActive || busy;
-  engineLabel.textContent = isActive ? '推理引擎 · 停止同传后可切换引擎和语言' : '推理引擎';
+  lockedHint.hidden = !isActive;
 
   statusPill.className = `status-pill ${state.phase}`;
   const phaseMap: Record<SessionState['phase'], string> = {
@@ -150,7 +141,12 @@ function renderState(state: SessionState): void {
   clearQueueBtn.textContent = ['openrouter-audio', 'openai-pipeline'].includes(state.engine)
     ? '清空队列追赶' : '清空播放';
   queueText.textContent = `队列 ${(state.queuedAudioMs / 1000).toFixed(1)}s`;
-  segmentsText.textContent = `已同传 ${state.segmentsTranslated} 句`;
+  segmentsText.textContent = [
+    `已同传 ${state.segmentsTranslated} 句`,
+    state.skippedMs && `未译出约 ${Math.ceil(state.skippedMs / 1000)} 秒`,
+    state.segmentsEmpty && `无译文 ${state.segmentsEmpty} 段`,
+  ].filter(Boolean).join(' · ');
+  segmentsText.classList.toggle('skipped', state.skippedMs > 0);
   clearQueueBtn.disabled = !isActive;
 
   showError(actionError || state.errorMessage);

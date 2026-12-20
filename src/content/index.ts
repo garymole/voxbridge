@@ -4,12 +4,15 @@ import { MutedVideoCapture } from './muted-video';
 
 const HOST_ID = 'voxbridge-hud-host';
 
+// Always dark, because it lies over the video. Fonts are set on .hud because content.css
+// resets the host, and page styles win over :host.
 const SHADOW_CSS = `
   :host {
     all: initial;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
   .hud {
+    font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
     position: fixed;
     left: 50%;
     bottom: 28px;
@@ -17,29 +20,23 @@ const SHADOW_CSS = `
     pointer-events: auto;
     min-width: 280px;
     max-width: min(760px, 88vw);
-    background: rgba(11, 15, 28, 0.86);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    color: #f8fafc;
-    border: 1px solid rgba(56, 189, 248, 0.28);
-    border-radius: 14px;
-    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42);
-    padding: 10px 14px;
+    background: rgba(15, 16, 17, 0.88);
+    backdrop-filter: blur(20px);
+    color: #f0f1f2;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
     user-select: none;
-    transition: opacity 0.2s ease, border-color 0.2s ease;
-  }
-  .hud.dubbing {
-    border-color: rgba(16, 185, 129, 0.6);
-    box-shadow: 0 12px 36px rgba(16, 185, 129, 0.18);
   }
   .hud.error {
-    border-color: rgba(239, 68, 68, 0.7);
+    border-color: rgba(242, 119, 122, 0.5);
   }
   .top-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 16px;
+    padding: 7px 8px 7px 14px;
     cursor: grab;
   }
   .top-row:active {
@@ -50,79 +47,72 @@ const SHADOW_CSS = `
     align-items: center;
     gap: 8px;
     font-size: 12px;
-    color: #cbd5e1;
   }
   .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 999px;
-    background: #10b981;
-    box-shadow: 0 0 8px #10b981;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #4cb782;
     flex-shrink: 0;
   }
   .dot.connecting {
-    background: #f59e0b;
-    box-shadow: 0 0 8px #f59e0b;
+    background: #e5b84b;
   }
   .dot.error {
-    background: #ef4444;
-    box-shadow: 0 0 8px #ef4444;
+    background: #f2777a;
   }
   .badge {
-    font-weight: 600;
-    color: #e2e8f0;
+    font-weight: 500;
   }
   .meta {
-    color: #94a3b8;
+    color: #a3a8b0;
     font-size: 11px;
+    font-variant-numeric: tabular-nums;
   }
   .actions {
     display: flex;
-    align-items: center;
-    gap: 6px;
+    gap: 4px;
   }
   .btn {
-    border: 1px solid rgba(148, 163, 184, 0.28);
-    background: rgba(30, 41, 59, 0.75);
-    color: #e2e8f0;
+    height: 24px;
+    padding: 0 10px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.06);
+    color: #f0f1f2;
+    font-family: inherit;
     font-size: 11px;
-    padding: 3px 8px;
-    border-radius: 7px;
+    font-weight: 500;
     cursor: pointer;
-    transition: background 0.15s ease;
+    transition: background 0.1s;
   }
   .btn:hover {
-    background: rgba(51, 65, 85, 0.95);
+    background: rgba(255, 255, 255, 0.14);
   }
   .btn.stop {
-    border-color: rgba(239, 68, 68, 0.45);
-    color: #fca5a5;
-  }
-  .btn.stop:hover {
-    background: rgba(239, 68, 68, 0.24);
+    color: #f5999b;
   }
   .caption-wrap {
-    margin-top: 8px;
-    padding-top: 7px;
-    border-top: 1px solid rgba(148, 163, 184, 0.16);
+    padding: 9px 14px 11px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
   }
   .translated {
     font-size: 15px;
     line-height: 1.45;
     font-weight: 500;
     color: #ffffff;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
   }
   .source {
-    margin-top: 3px;
+    margin-top: 2px;
     font-size: 12px;
-    line-height: 1.35;
-    color: #94a3b8;
+    line-height: 1.4;
+    color: #a3a8b0;
   }
   .err-text {
-    margin-top: 6px;
+    padding: 0 14px 10px;
     font-size: 12px;
-    color: #fca5a5;
+    line-height: 1.45;
+    color: #f5999b;
   }
 `;
 
@@ -208,7 +198,6 @@ class PageHudOverlay {
 
     const { hud, dot, badge, meta, error, captions, translated, source } = this.ui;
     const connecting = state.phase === 'connecting' || state.phase === 'reconnecting';
-    hud.classList.toggle('dubbing', state.isDubbing);
     hud.classList.toggle('error', state.phase === 'error');
     dot.className = connecting ? 'dot connecting' : state.phase === 'error' ? 'dot error' : 'dot';
     badge.textContent = phaseLabel(state);

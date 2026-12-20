@@ -1,4 +1,4 @@
-import { addOption, byId } from '../shared/dom';
+import { addOption, byId, paintSlider } from '../shared/dom';
 import { allowModelHosts, originOf } from '../shared/endpoints';
 import { testEngineConnection } from '../engines/factory';
 import {
@@ -29,11 +29,10 @@ function clearPreview(): void {
 }
 
 const toastEl = byId<HTMLDivElement>('toast');
+const toastText = byId('toast-text');
+const unsavedEl = byId('unsaved');
 const engineRadios = Array.from(
   document.querySelectorAll<HTMLInputElement>('input[name="engine"]')
-);
-const engineCards = Array.from(
-  document.querySelectorAll<HTMLLabelElement>('.engine-card')
 );
 const enginePanels: Record<EngineId, HTMLElement> = {
   'gemini-live': byId('section-gemini-live'),
@@ -125,22 +124,43 @@ const formEntries = Object.entries(form).map(([group, fields]): [SettingsGroup, 
 const [orVadMax] = form.openrouterAudio.vadMaxSegmentMs;
 const [orVadSilence] = form.openrouterAudio.vadSilenceMs;
 
-const saveButtons = [
-  byId<HTMLButtonElement>('save-btn'),
-  byId<HTMLButtonElement>('save-btn-bottom'),
-];
-const testButtons = [
-  byId<HTMLButtonElement>('test-btn'),
-  byId<HTMLButtonElement>('test-btn-bottom'),
-];
-const resetBtn = byId<HTMLButtonElement>('reset-btn');
+const testBtn = byId<HTMLButtonElement>('test-btn');
 
-function showToast(message: string, kind: 'success' | 'error' | 'info'): void {
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+function showToast(message: string, kind: 'success' | 'error' | 'info', hideAfterMs?: number): void {
+  clearTimeout(toastTimer);
+  if (hideAfterMs) toastTimer = setTimeout(hideToast, hideAfterMs);
   if (kind !== 'success') clearPreview();
-  toastEl.textContent = message;
+  toastText.textContent = message;
   toastEl.className = `toast ${kind}`;
-  toastEl.scrollIntoView({ block: 'nearest' });
+  toastEl.hidden = false;
 }
+
+function hideToast(): void {
+  clearPreview();
+  toastEl.hidden = true;
+}
+byId('toast-close').addEventListener('click', hideToast);
+
+const views = document.querySelectorAll<HTMLElement>('[data-view]');
+const navButtons = document.querySelectorAll<HTMLButtonElement>('[data-nav]');
+navButtons.forEach((button) => {
+  button.addEventListener('click', () => {
+    views.forEach((view) => { view.hidden = view.dataset.view !== button.dataset.nav; });
+    navButtons.forEach((other) => other.setAttribute('aria-current', other === button ? 'page' : 'false'));
+    byId('crumb').textContent = button.textContent!.trim();
+    document.querySelector('main')!.scrollTop = 0;
+  });
+});
+
+const sliders = document.querySelectorAll<HTMLInputElement>('.slider input');
+function showSliderValue(slider: HTMLInputElement): void {
+  const value = Number(slider.value);
+  paintSlider(slider);
+  slider.nextElementSibling!.textContent =
+    slider.dataset.format === 'rate' ? `${value.toFixed(2)}×` : `${Math.round(value * 100)}%`;
+}
+sliders.forEach((slider) => slider.addEventListener('input', () => showSliderValue(slider)));
 
 function populateSelectOptions(): void {
   for (const voice of GEMINI_VOICES) {
@@ -160,13 +180,8 @@ function selectEngineView(engine: EngineId): void {
   for (const radio of engineRadios) {
     radio.checked = radio.value === engine;
   }
-  for (const card of engineCards) {
-    card.classList.toggle('selected', card.dataset.engine === engine);
-  }
-  for (const [id, panel] of Object.entries(enginePanels) as Array<
-    [EngineId, HTMLElement]
-  >) {
-    panel.classList.toggle('hidden', id !== engine);
+  for (const [id, panel] of Object.entries(enginePanels)) {
+    panel.hidden = id !== engine;
   }
 }
 
@@ -186,12 +201,17 @@ function fillForm(settings: AppSettings): void {
       else control.value = String(value);
     }
   }
+  sliders.forEach(showSliderValue);
   updateTimingSummary();
   refreshDestinations(true);
 }
 
 function readForm(): AppSettings {
   refreshDestinations();
+  return collectForm();
+}
+
+function collectForm(): AppSettings {
   const settings = structuredClone(DEFAULT_SETTINGS);
   settings.engine = getSelectedEngine();
   for (const [group, fields] of formEntries) {
@@ -207,6 +227,20 @@ function readForm(): AppSettings {
   settings.translation.glossary = form.translation.glossary.value;
   return settings;
 }
+
+let savedForm = '';
+function updateUnsaved(): void {
+  const unsaved = JSON.stringify(collectForm()) !== savedForm;
+  // A success message describes the form as it was before this edit.
+  if (unsaved && unsavedEl.hidden && toastEl.classList.contains('success')) hideToast();
+  unsavedEl.hidden = !unsaved;
+}
+function markSaved(settings: AppSettings): void {
+  savedForm = JSON.stringify(settings);
+  updateUnsaved();
+}
+// These reach the document after the handlers of presets and fields have changed the form.
+for (const type of ['input', 'change', 'click']) document.addEventListener(type, updateUnsaved);
 
 function clampNum(raw: string, min: number, max: number, fallback: number): number {
   if (!raw.trim()) return fallback;
@@ -280,7 +314,7 @@ const PIPELINE_PRESETS: Record<string, Preset> = {
     },
   },
   'groq-deepseek': {
-    message: '已填入 Groq Whisper + DeepSeek + 免费浏览器语音预设，请展开「高级」填入 Groq ASR Key 及默认 DeepSeek Key。',
+    message: '已填入 Groq Whisper + DeepSeek + 免费浏览器语音预设，请填写默认 DeepSeek Key，并展开「各阶段独立接口」填写语音识别的 Groq Key。',
     values: {
       baseUrl: 'https://api.deepseek.com/v1', asrBaseUrl: 'https://api.groq.com/openai/v1',
       llmBaseUrl: 'https://api.deepseek.com/v1', ttsBaseUrl: '',
@@ -319,11 +353,11 @@ function applyPreset(fields: object, preset: Preset | undefined): void {
   refreshDestinations();
 }
 
-document.querySelectorAll<HTMLButtonElement>('.chip[data-or-preset]').forEach((btn) => {
+document.querySelectorAll<HTMLButtonElement>('[data-or-preset]').forEach((btn) => {
   btn.addEventListener('click', () =>
     applyPreset(form.openrouterAudio, OPENROUTER_PRESETS[btn.dataset.orPreset ?? '']));
 });
-document.querySelectorAll<HTMLButtonElement>('.chip[data-preset]').forEach((btn) => {
+document.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
   btn.addEventListener('click', () =>
     applyPreset(form.openaiPipeline, PIPELINE_PRESETS[btn.dataset.preset ?? '']));
 });
@@ -336,12 +370,13 @@ async function handleSave(): Promise<void> {
   const settings = readForm();
   await allowModelHosts(settings);
   await saveSettings(settings);
-  showToast('已保存。正在同传时，模型和语言需停止后重新开启才会生效。', 'success');
+  markSaved(settings);
+  showToast('已保存。正在同传时，模型和语言需停止后重新开启才会生效。', 'success', 6000);
 }
 
 async function handleTest(): Promise<void> {
   const settings = readForm();
-  for (const btn of testButtons) btn.disabled = true;
+  testBtn.disabled = true;
   showToast('正在测试模型连接…', 'info');
   try {
     await allowModelHosts(settings);
@@ -362,29 +397,27 @@ async function handleTest(): Promise<void> {
   } catch (err) {
     showToast(errorMessage(err), 'error');
   } finally {
-    for (const btn of testButtons) btn.disabled = false;
+    testBtn.disabled = false;
   }
 }
 
-for (const btn of saveButtons) {
-  btn.addEventListener('click', () => {
-    void handleSave().catch((err) => showToast(String(err), 'error'));
-  });
-}
-for (const btn of testButtons) {
-  btn.addEventListener('click', () => void handleTest());
-}
+byId('save-btn').addEventListener('click', () => {
+  void handleSave().catch((err) => showToast(String(err), 'error'));
+});
+testBtn.addEventListener('click', () => void handleTest());
 
-resetBtn.addEventListener('click', async () => {
+byId('reset-btn').addEventListener('click', async () => {
   const defaults = structuredClone(DEFAULT_SETTINGS);
   fillForm(defaults);
   await saveSettings(defaults);
+  markSaved(collectForm());
   showToast('已恢复全部默认配置。', 'info');
 });
 
 async function init(): Promise<void> {
   populateSelectOptions();
   fillForm(await loadSettings());
+  markSaved(collectForm());
 }
 
 void init();

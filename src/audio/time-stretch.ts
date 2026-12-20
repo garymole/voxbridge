@@ -7,9 +7,9 @@
  * arbitrary streaming PCM chunk boundaries as well as complete TTS buffers.
  */
 
-export const RATE_EPSILON = 1e-3;
-export const MIN_STRETCH_RATE = 0.5;
-export const MAX_STRETCH_RATE = 2.0;
+const RATE_EPSILON = 1e-3;
+const MIN_STRETCH_RATE = 0.5;
+const MAX_STRETCH_RATE = 2.0;
 
 // Tuned for human speech (fundamental F0 ~50-400 Hz):
 // - 12 ms synthesis hop / 24 ms Hann window: crisp consonants, smooth crossfades,
@@ -118,9 +118,8 @@ export class StreamingTimeStretcher {
       return this.emptyOutput();
     }
 
-    const safeRate = clampStretchRate(rate);
     this.appendInput(channels, chunkLen);
-    return this.synthesize(safeRate, false);
+    return this.synthesize(clampStretchRate(rate), false);
   }
 
   /**
@@ -128,13 +127,7 @@ export class StreamingTimeStretcher {
    * the last fed chunk and resets internal state for the next utterance.
    */
   flush(rate: number): Float32Array[] {
-    if (this.bufLen === 0) {
-      this.reset();
-      return this.emptyOutput();
-    }
-
-    const safeRate = clampStretchRate(rate);
-    const out = this.synthesize(safeRate, true);
+    const out = this.synthesize(clampStretchRate(rate), true);
     this.reset();
     return out;
   }
@@ -164,17 +157,12 @@ export class StreamingTimeStretcher {
     if (!this.initialized && this.bufLen < this.windowSize) {
       if (!flushing) return this.emptyOutput();
       // Utterance shorter than one window: emit verbatim without distortion.
-      return Array.from({ length: this.numChannels }, (_, c) =>
-        this.buffers[c]!.slice(0, this.bufLen)
-      );
+      return this.buffers.map((buf) => buf.slice(0, this.bufLen));
     }
 
     const estRemainingIn = Math.max(0, this.bufLen - this.inputPos);
-    let outCap = Math.max(
-      this.windowSize * 2,
-      Math.ceil(estRemainingIn / rate) + this.windowSize * 2
-    );
-    let out = Array.from({ length: this.numChannels }, () => new Float32Array(outCap));
+    let outCap = Math.ceil(estRemainingIn / rate) + this.windowSize * 2;
+    const out = Array.from({ length: this.numChannels }, () => new Float32Array(outCap));
     let outLen = 0;
 
     const ensureOutCapacity = (extra: number) => {
@@ -195,11 +183,8 @@ export class StreamingTimeStretcher {
       for (let c = 0; c < this.numChannels; c++) {
         const buf = this.buffers[c]!;
         out[c]!.set(buf.subarray(0, this.hopSize), outLen);
-        const tail = this.overlapTail[c]!;
-        for (let i = 0; i < this.hopSize; i++) {
-          tail[i] = this.winFall[i]! * buf[this.hopSize + i]!;
-        }
       }
+      this.fillOverlapTail(0);
       outLen += this.hopSize;
       this.prevStart = 0;
       this.inputPos = 0;
@@ -250,28 +235,19 @@ export class StreamingTimeStretcher {
       }
 
       ensureOutCapacity(hop);
-      if (chosen === pNatural) {
-        for (let c = 0; c < this.numChannels; c++) {
-          const buf = this.buffers[c]!;
-          out[c]!.set(buf.subarray(chosen, chosen + hop), outLen);
-          const tail = this.overlapTail[c]!;
-          for (let i = 0; i < hop; i++) {
-            tail[i] = this.winFall[i]! * buf[chosen + hop + i]!;
-          }
-        }
-      } else {
-        for (let c = 0; c < this.numChannels; c++) {
-          const buf = this.buffers[c]!;
-          const dst = out[c]!;
+      for (let c = 0; c < this.numChannels; c++) {
+        const buf = this.buffers[c]!;
+        const dst = out[c]!;
+        if (chosen === pNatural) {
+          dst.set(buf.subarray(chosen, chosen + hop), outLen);
+        } else {
           const tail = this.overlapTail[c]!;
           for (let i = 0; i < hop; i++) {
             dst[outLen + i] = tail[i]! + this.winRise[i]! * buf[chosen + i]!;
           }
-          for (let i = 0; i < hop; i++) {
-            tail[i] = this.winFall[i]! * buf[chosen + hop + i]!;
-          }
         }
       }
+      this.fillOverlapTail(chosen);
 
       outLen += hop;
       this.prevStart = chosen;
@@ -298,8 +274,18 @@ export class StreamingTimeStretcher {
     return out.map((ch) => ch.subarray(0, outLen));
   }
 
+  // Keeps the falling half of the frame at start for the next overlap-add.
+  private fillOverlapTail(start: number): void {
+    for (let c = 0; c < this.numChannels; c++) {
+      const buf = this.buffers[c]!;
+      const tail = this.overlapTail[c]!;
+      for (let i = 0; i < this.hopSize; i++) {
+        tail[i] = this.winFall[i]! * buf[start + this.hopSize + i]!;
+      }
+    }
+  }
+
   private compact(): void {
-    if (!this.initialized) return;
     const pNatural = this.prevStart + this.hopSize;
     const minKeep = Math.max(0, Math.min(Math.floor(this.inputPos) - this.delta, pNatural));
     if (minKeep < COMPACT_THRESHOLD_SAMPLES) return;
@@ -485,23 +471,15 @@ export function timeStretchAudio(
   if (channels.length === 0 || (channels[0]?.length ?? 0) === 0) {
     return channels.map((ch) => ch.slice());
   }
-  const safeRate = clampStretchRate(rate);
-  if (isUnityRate(safeRate)) {
-    return channels;
-  }
+  if (isUnityRate(rate)) return channels;
 
   const stretcher = new StreamingTimeStretcher(sampleRate, channels.length);
-  const body = stretcher.process(channels, safeRate);
-  const tail = stretcher.flush(safeRate);
-  const bodyLen = body[0]?.length ?? 0;
-  const tailLen = tail[0]?.length ?? 0;
-  if (tailLen === 0) return body;
-  if (bodyLen === 0) return tail;
-
-  return channels.map((_, c) => {
-    const merged = new Float32Array(bodyLen + tailLen);
-    merged.set(body[c]!, 0);
-    merged.set(tail[c]!, bodyLen);
+  const body = stretcher.process(channels, rate);
+  const tail = stretcher.flush(rate);
+  return body.map((head, c) => {
+    const merged = new Float32Array(head.length + tail[c]!.length);
+    merged.set(head);
+    merged.set(tail[c]!, head.length);
     return merged;
   });
 }

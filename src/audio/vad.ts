@@ -1,6 +1,6 @@
 import { computeRmsInt16, concatInt16 } from './pcm';
 
-export interface VadConfig {
+interface VadConfig {
   sampleRate: number;
   threshold: number; // RMS threshold (e.g., 0.015)
   silenceMs: number; // Silence duration to finalize a phrase (e.g., 650ms)
@@ -14,7 +14,7 @@ export interface VadSegment {
   sampleRate: number;
   durationMs: number;
   captureMs: number; // Time from first voiced chunk to segmentation, excluding pre-roll.
-  reason: 'silence' | 'soft-split' | 'max-duration' | 'flush';
+  reason: 'silence' | 'soft-split' | 'max-duration';
 }
 
 /**
@@ -35,10 +35,7 @@ export class VadSegmenter {
   private inSpeech = false;
 
   constructor(config: VadConfig) {
-    this.cfg = {
-      ...config,
-      preRollMs: config.preRollMs ?? 300,
-    };
+    this.cfg = { preRollMs: 300, ...config };
   }
 
   push(chunk: Int16Array, precomputedRms?: number): VadSegment | null {
@@ -106,14 +103,6 @@ export class VadSegmenter {
     return null;
   }
 
-  flush(): VadSegment | null {
-    if (!this.inSpeech || this.activeSamples === 0) {
-      this.reset();
-      return null;
-    }
-    return this.emitActive('flush');
-  }
-
   reset(): void {
     this.preRollChunks = [];
     this.preRollSamples = 0;
@@ -130,26 +119,17 @@ export class VadSegmenter {
     const totalSamples = this.activeSamples;
 
     // Reset active speech buffer; retain last chunk as tiny pre-roll on forced split
-    const tailChunk =
-      reason === 'max-duration' || reason === 'soft-split'
-        ? chunks[chunks.length - 1]
-        : undefined;
-
-    this.activeChunks = [];
-    this.activeSamples = 0;
-    this.speechSamples = 0;
-    this.trailingSilenceSamples = 0;
-    this.inSpeech = false;
-    this.preRollChunks = tailChunk ? [tailChunk] : [];
-    this.preRollSamples = tailChunk ? tailChunk.length : 0;
-
-    if (speechMs < this.cfg.minSpeechMs) {
-      return null;
+    this.reset();
+    const tailChunk = chunks.at(-1);
+    if (reason !== 'silence' && tailChunk) {
+      this.preRollChunks = [tailChunk];
+      this.preRollSamples = tailChunk.length;
     }
 
-    const pcm = concatInt16(chunks);
+    if (speechMs < this.cfg.minSpeechMs) return null;
+
     return {
-      pcm,
+      pcm: concatInt16(chunks),
       sampleRate: this.cfg.sampleRate,
       captureMs: Math.round(((totalSamples - this.leadSamples) / this.cfg.sampleRate) * 1000),
       durationMs: Math.round((totalSamples / this.cfg.sampleRate) * 1000),

@@ -1,4 +1,4 @@
-import { pipelineKey } from '../shared/endpoints';
+import { pipelineBaseUrl, pipelineKey, trimBaseUrl } from '../shared/endpoints';
 import { encodeWavFromInt16, normalizePcm16ForSpeech } from '../audio/pcm';
 import type { VadSegment } from '../audio/vad';
 import {
@@ -43,10 +43,6 @@ export function lowLatencyChatOptions(model: string): Record<string, unknown> {
   if (model.startsWith('gpt-6-luna')) return { reasoning_effort: 'none' };
   if (/^deepseek-(flash|v4-)/.test(model)) return { thinking: { type: 'disabled' } };
   return {};
-}
-
-function cleanBaseUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '');
 }
 
 /**
@@ -99,10 +95,7 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
   }
 
   private async runAsr(segment: VadSegment, signal: AbortSignal): Promise<string> {
-    const baseUrl = cleanBaseUrl(this.config.asrBaseUrl || this.config.baseUrl);
-    const apiKey = pipelineKey(this.config, 'asr');
-    const normalizedPcm = normalizePcm16ForSpeech(segment.pcm);
-    const wavBuffer = encodeWavFromInt16(normalizedPcm, segment.sampleRate, 1);
+    const wavBuffer = encodeWavFromInt16(normalizePcm16ForSpeech(segment.pcm), segment.sampleRate);
     this.callbacks.onStatusDetail?.(
       `已捕获 ${(segment.durationMs / 1000).toFixed(1)}s 语音，正在语音识别...`
     );
@@ -122,20 +115,7 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
       formData.append(model.startsWith('gpt-transcribe') ? 'languages[]' : 'language', whisperLang);
     }
 
-    const res = await fetch(`${baseUrl}/audio/transcriptions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: formData,
-      signal,
-    });
-
-    if (!res.ok) {
-      const errBody = await safeReadText(res);
-      throw new Error(`ASR HTTP ${res.status}: ${errBody}`);
-    }
-
+    const res = await this.post('asr', '/audio/transcriptions', formData, signal);
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
       const json = (await res.json()) as { text?: string };
@@ -145,9 +125,6 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
   }
 
   private async runLlmTranslate(sourceText: string, signal: AbortSignal): Promise<string> {
-    const baseUrl = cleanBaseUrl(this.config.llmBaseUrl || this.config.baseUrl);
-    const apiKey = pipelineKey(this.config, 'llm');
-
     const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
       {
         role: 'system',
@@ -162,26 +139,12 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
     messages.push({ role: 'user', content: sourceText });
     const model = this.config.llmModel.trim();
 
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.25,
-        ...lowLatencyChatOptions(model),
-        messages,
-      }),
-      signal,
-    });
-
-    if (!res.ok) {
-      const errBody = await safeReadText(res);
-      throw new Error(`LLM HTTP ${res.status}: ${errBody}`);
-    }
-
+    const res = await this.post('llm', '/chat/completions', {
+      model,
+      temperature: 0.25,
+      ...lowLatencyChatOptions(model),
+      messages,
+    }, signal);
     const json = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
@@ -189,38 +152,32 @@ export class OpenAIPipelineEngine extends SegmentedEngine {
   }
 
   private async runOpenAiTts(text: string, signal: AbortSignal): Promise<ArrayBuffer> {
-    const baseUrl = cleanBaseUrl(this.config.ttsBaseUrl || this.config.baseUrl);
-    const apiKey = pipelineKey(this.config, 'tts');
-
-    const res = await fetch(`${baseUrl}/audio/speech`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: this.config.ttsModel.trim(),
-        voice: this.config.ttsVoice.trim() || 'coral',
-        input: text,
-        response_format: 'mp3',
-      }),
-      signal,
-    });
-
-    if (!res.ok) {
-      const errBody = await safeReadText(res);
-      throw new Error(`TTS HTTP ${res.status}: ${errBody}`);
-    }
-
+    const res = await this.post('tts', '/audio/speech', {
+      model: this.config.ttsModel.trim(),
+      voice: this.config.ttsVoice.trim() || 'coral',
+      input: text,
+      response_format: 'mp3',
+    }, signal);
     return res.arrayBuffer();
   }
-}
 
-async function safeReadText(res: Response): Promise<string> {
-  try {
-    const text = await res.text();
-    return text.slice(0, 240);
-  } catch {
-    return res.statusText;
+  private async post(
+    stage: 'asr' | 'llm' | 'tts', path: string, payload: FormData | object, signal: AbortSignal
+  ): Promise<Response> {
+    const form = payload instanceof FormData;
+    const res = await fetch(trimBaseUrl(pipelineBaseUrl(this.config, stage)) + path, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${pipelineKey(this.config, stage)}`,
+        ...(form ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: form ? payload : JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) {
+      const reason = (await res.text().catch(() => res.statusText)).slice(0, 240);
+      throw new Error(`${stage.toUpperCase()} HTTP ${res.status}: ${reason}`);
+    }
+    return res;
   }
 }

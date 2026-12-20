@@ -1,18 +1,26 @@
-import type {
-  BackgroundRequest,
-  ContentScriptMessage,
-  OffscreenEvent,
-  OffscreenRequest,
-  RuntimeResponse,
+import {
+  respondWith,
+  type BackgroundRequest,
+  type ContentScriptMessage,
+  type OffscreenEvent,
+  type OffscreenRequest,
+  type RuntimeResponse,
 } from '../shared/messages';
 import {
   INITIAL_SESSION_STATE,
   DEFAULT_SETTINGS,
   loadSettings,
   patchSettings,
+  STORAGE_KEY,
   validateSettingsForStart,
 } from '../shared/storage';
-import type { AppSettings, SessionState } from '../shared/types';
+import {
+  ENGINE_SETTINGS,
+  type AppSettings,
+  type SessionPhase,
+  type SessionState,
+} from '../shared/types';
+import { errorMessage, isRestrictedPage, RESTRICTED_PAGE_ERROR } from '../shared/util';
 
 const OFFSCREEN_PATH = 'offscreen.html';
 void chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
@@ -20,29 +28,12 @@ void chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 let currentState: SessionState = structuredClone(INITIAL_SESSION_STATE);
 let cachedSettings: AppSettings | null = null;
 
-async function getSettingsCached(): Promise<AppSettings> {
-  if (!cachedSettings) {
-    cachedSettings = await loadSettings();
-  }
-  return cachedSettings;
-}
-
 async function hasOffscreenDocument(): Promise<boolean> {
-  const runtimeAny = chrome.runtime as unknown as {
-    getContexts?: (filter: {
-      contextTypes?: string[];
-      documentUrls?: string[];
-    }) => Promise<Array<unknown>>;
-  };
-  const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_PATH);
-  if (typeof runtimeAny.getContexts === 'function') {
-    const contexts = await runtimeAny.getContexts({
-      contextTypes: ['OFFSCREEN_DOCUMENT'],
-      documentUrls: [offscreenUrl],
-    });
-    return contexts.length > 0;
-  }
-  return false;
+  const contexts = await chrome.runtime.getContexts({
+    contextTypes: ['OFFSCREEN_DOCUMENT'],
+    documentUrls: [chrome.runtime.getURL(OFFSCREEN_PATH)],
+  });
+  return contexts.length > 0;
 }
 
 let creatingOffscreen: Promise<void> | null = null;
@@ -65,10 +56,7 @@ async function ensureOffscreenDocument(): Promise<void> {
           'Capture active tab audio for real-time simultaneous voice translation and mix translated dubbing playback with original audio ducking.',
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('Only a single offscreen document')) {
-        throw err;
-      }
+      if (!errorMessage(err).includes('Only a single offscreen document')) throw err;
     }
   })();
 
@@ -110,26 +98,19 @@ function sendToOffscreen<T = unknown>(
   return chrome.runtime.sendMessage(message) as Promise<RuntimeResponse<T>>;
 }
 
-function updateActionBadge(state: SessionState): void {
-  switch (state.phase) {
-    case 'running':
-      void chrome.action.setBadgeText({ text: 'LIVE' });
-      void chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
-      break;
-    case 'connecting':
-    case 'reconnecting':
-      void chrome.action.setBadgeText({ text: '...' });
-      void chrome.action.setBadgeBackgroundColor({ color: '#f59e0b' });
-      break;
-    case 'error':
-      void chrome.action.setBadgeText({ text: 'ERR' });
-      void chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
-      break;
-    case 'idle':
-    default:
-      void chrome.action.setBadgeText({ text: '' });
-      break;
-  }
+const BADGES: Record<SessionPhase, [text: string, color?: string]> = {
+  idle: [''],
+  connecting: ['...', '#f59e0b'],
+  running: ['LIVE', '#10b981'],
+  reconnecting: ['...', '#f59e0b'],
+  error: ['ERR', '#ef4444'],
+};
+
+function setState(state: SessionState): void {
+  currentState = state;
+  const [text, color] = BADGES[state.phase];
+  void chrome.action.setBadgeText({ text });
+  if (color) void chrome.action.setBadgeBackgroundColor({ color });
 }
 
 const injectedTabs = new Set<number>();
@@ -160,7 +141,7 @@ async function sendOverlayMessage(
 }
 
 async function syncTabOverlay(state: SessionState, prevTabId?: number | null): Promise<void> {
-  const settings = await getSettingsCached();
+  const settings = cachedSettings ??= await loadSettings();
 
   if (prevTabId && prevTabId !== state.tabId) {
     const hideMsg: ContentScriptMessage = {
@@ -180,8 +161,6 @@ async function syncTabOverlay(state: SessionState, prevTabId?: number | null): P
       type: 'CONTENT_STATE_SYNC',
       state: {
         ...state,
-        history: [],
-        tabTitle: '',
         lastSourceText: captions ? state.lastSourceText : '',
         lastTranslatedText: captions ? state.lastTranslatedText : '',
         statusDetail: captions ? state.statusDetail : '',
@@ -196,9 +175,8 @@ async function syncTabOverlay(state: SessionState, prevTabId?: number | null): P
 }
 
 async function startDubbing(
-  requestedTabId?: number,
-  requestedTitle?: string,
-  preAllocatedStreamId?: string
+  requestedTabId: number | undefined,
+  streamId: string
 ): Promise<SessionState> {
   const settings = await loadSettings();
   cachedSettings = settings;
@@ -208,41 +186,14 @@ async function startDubbing(
     throw new Error(validationError);
   }
 
-  let tabId = requestedTabId;
-  let tabTitle = requestedTitle || '';
-  let tabUrl = '';
-
+  const tab = requestedTabId === undefined
+    ? (await chrome.tabs.query({ active: true, currentWindow: true }))[0]
+    : await chrome.tabs.get(requestedTabId).catch(() => undefined);
+  const tabId = requestedTabId ?? tab?.id;
   if (tabId === undefined) {
-    const [activeTab] = await chrome.tabs.query({
-      active: true,
-      currentWindow: true,
-    });
-    if (!activeTab?.id) {
-      throw new Error('未找到当前活动标签页，请切换到视频页面后再开启同传。');
-    }
-    tabId = activeTab.id;
-    tabTitle = activeTab.title || '当前视频页';
-    tabUrl = activeTab.url || '';
-  } else {
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      tabTitle = tabTitle || tab.title || '当前视频页';
-      tabUrl = tab.url || '';
-    } catch {
-      // ignore
-    }
+    throw new Error('未找到当前活动标签页，请切换到视频页面后再开启同传。');
   }
-
-  if (
-    tabUrl.startsWith('chrome://') ||
-    tabUrl.startsWith('edge://') ||
-    tabUrl.startsWith('chrome-extension://') ||
-    tabUrl.startsWith('about:')
-  ) {
-    throw new Error(
-      'Chrome 不允许捕获浏览器内置页面音频，请切换到普通视频网页（如 YouTube / B站 / 网课页面）。'
-    );
-  }
+  if (isRestrictedPage(tab?.url)) throw new Error(RESTRICTED_PAGE_ERROR);
 
   const prevTabId = currentState.tabId;
   if (currentState.phase !== 'idle') {
@@ -251,40 +202,19 @@ async function startDubbing(
 
   await ensureOffscreenDocument();
 
-  const streamId =
-    preAllocatedStreamId ||
-    (await new Promise<string>((resolve, reject) => {
-      chrome.tabCapture.getMediaStreamId({ targetTabId: tabId }, (id) => {
-        if (chrome.runtime.lastError || !id) {
-          reject(
-            new Error(
-              chrome.runtime.lastError?.message ||
-                '无法获取标签页音频捕获权限，请重新点击插件图标启动。'
-            )
-          );
-          return;
-        }
-        resolve(id);
-      });
-    }));
-
   // Keep inactive providers' credentials out of runtime messages.
-  const activeSettings: AppSettings = {
-    ...DEFAULT_SETTINGS,
-    engine: settings.engine,
-    translation: settings.translation,
-    audio: settings.audio,
-    geminiLive: settings.engine === 'gemini-live' ? settings.geminiLive : DEFAULT_SETTINGS.geminiLive,
-    openaiRealtime: settings.engine === 'openai-realtime' ? settings.openaiRealtime : DEFAULT_SETTINGS.openaiRealtime,
-    openrouterAudio: settings.engine === 'openrouter-audio' ? settings.openrouterAudio : DEFAULT_SETTINGS.openrouterAudio,
-    openaiPipeline: settings.engine === 'openai-pipeline' ? settings.openaiPipeline : DEFAULT_SETTINGS.openaiPipeline,
-  };
+  const engineKey = ENGINE_SETTINGS[settings.engine];
   const resp = await sendToOffscreen<SessionState>({
     type: 'OFFSCREEN_START',
     streamId,
     tabId,
-    tabTitle,
-    settings: activeSettings,
+    settings: {
+      ...DEFAULT_SETTINGS,
+      engine: settings.engine,
+      translation: settings.translation,
+      audio: settings.audio,
+      [engineKey]: settings[engineKey],
+    },
   });
 
   if (!resp?.ok || !resp.data) {
@@ -292,8 +222,7 @@ async function startDubbing(
     throw new Error(resp?.ok === false ? resp.error : '启动同传引擎失败');
   }
 
-  currentState = resp.data;
-  updateActionBadge(currentState);
+  setState(resp.data);
   await syncTabOverlay(currentState, prevTabId);
   return currentState;
 }
@@ -310,10 +239,22 @@ async function stopDubbing(): Promise<SessionState> {
     await closeOffscreenDocumentIfOpen();
   }
 
-  currentState = structuredClone(INITIAL_SESSION_STATE);
-  updateActionBadge(currentState);
+  setState(structuredClone(INITIAL_SESSION_STATE));
   await syncTabOverlay(currentState, prevTabId);
   return currentState;
+}
+
+async function recoverState(): Promise<SessionState> {
+  // The service worker may have restarted while the offscreen session kept running.
+  if (currentState.phase === 'idle' && await hasOffscreenDocument().catch(() => false)) {
+    const ping = await sendToOffscreen<SessionState>({ type: 'OFFSCREEN_PING' }).catch(() => null);
+    if (ping?.ok && ping.data) setState(ping.data);
+  }
+  return currentState;
+}
+
+async function clearQueue(): Promise<void> {
+  if (await hasOffscreenDocument()) await sendToOffscreen({ type: 'OFFSCREEN_CLEAR_QUEUE' });
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changes) => {
@@ -328,8 +269,8 @@ chrome.tabs.onRemoved.addListener((closedTabId) => {
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === 'local' && changes.voxbridge_settings_v1?.newValue) {
-    cachedSettings = changes.voxbridge_settings_v1.newValue as AppSettings;
+  if (areaName === 'local' && changes[STORAGE_KEY]?.newValue) {
+    cachedSettings = changes[STORAGE_KEY].newValue as AppSettings;
     if (currentState.tabId !== null) {
       void syncTabOverlay(currentState);
       void sendToOffscreen({
@@ -354,100 +295,37 @@ chrome.runtime.onMessage.addListener(
       }
     }
 
-    // Events emitted by Offscreen Document
-    if (message.type === 'OFFSCREEN_STATE_UPDATE') {
-      const prevTabId = currentState.tabId;
-      currentState = message.state;
-      updateActionBadge(currentState);
-      void syncTabOverlay(currentState, prevTabId);
-      return false;
-    }
-
-    if (message.type === 'OFFSCREEN_STOPPED_UNEXPECTEDLY') {
-      void stopDubbing();
-      return false;
-    }
-
-    if (!message.type.startsWith('BG_')) return false;
-
     switch (message.type) {
-      case 'BG_GET_STATE':
-        if (currentState.phase === 'idle') {
-          hasOffscreenDocument()
-            .then(async (open) => {
-              if (open) {
-                const ping = await sendToOffscreen<SessionState>({
-                  type: 'OFFSCREEN_PING',
-                }).catch(() => null);
-                if (ping?.ok && ping.data) {
-                  currentState = ping.data;
-                  updateActionBadge(currentState);
-                }
-              }
-              sendResponse({ ok: true, data: currentState });
-            })
-            .catch(() => sendResponse({ ok: true, data: currentState }));
-          return true;
-        }
-        sendResponse({ ok: true, data: currentState });
+      // Events emitted by Offscreen Document
+      case 'OFFSCREEN_STATE_UPDATE': {
+        const prevTabId = currentState.tabId;
+        setState(message.state);
+        void syncTabOverlay(currentState, prevTabId);
         return false;
+      }
+
+      case 'OFFSCREEN_STOPPED_UNEXPECTEDLY':
+        void stopDubbing();
+        return false;
+
+      case 'BG_GET_STATE':
+        return respondWith(recoverState(), sendResponse);
 
       case 'BG_START_DUBBING':
-        startDubbing(message.tabId, message.tabTitle, message.streamId)
-          .then((state) => sendResponse({ ok: true, data: state }))
-          .catch((err) =>
-            sendResponse({
-              ok: false,
-              error: err instanceof Error ? err.message : String(err),
-            })
-          );
-        return true;
+        return respondWith(startDubbing(message.tabId, message.streamId), sendResponse);
 
       case 'BG_STOP_DUBBING':
-        stopDubbing()
-          .then((state) => sendResponse({ ok: true, data: state }))
-          .catch((err) =>
-            sendResponse({
-              ok: false,
-              error: err instanceof Error ? err.message : String(err),
-            })
-          );
-        return true;
+        return respondWith(stopDubbing(), sendResponse);
 
       case 'BG_UPDATE_AUDIO_CONFIG':
-        patchSettings((cur) => ({
-          ...cur,
-          audio: { ...cur.audio, ...message.audio },
-        }))
-          .then((updated) => sendResponse({ ok: true, data: updated.audio }))
-          .catch((err) =>
-            sendResponse({
-              ok: false,
-              error: err instanceof Error ? err.message : String(err),
-            })
-          );
-        return true;
+        return respondWith(
+          patchSettings((cur) => ({ ...cur, audio: { ...cur.audio, ...message.audio } }))
+            .then((updated) => updated.audio),
+          sendResponse
+        );
 
       case 'BG_CLEAR_QUEUE':
-        hasOffscreenDocument()
-          .then(async (open) => {
-            if (open) {
-              await sendToOffscreen({ type: 'OFFSCREEN_CLEAR_QUEUE' });
-            }
-            sendResponse({ ok: true });
-          })
-          .catch((err) =>
-            sendResponse({
-              ok: false,
-              error: err instanceof Error ? err.message : String(err),
-            })
-          );
-        return true;
-
-      case 'BG_OPEN_OPTIONS':
-        chrome.runtime.openOptionsPage();
-        sendResponse({ ok: true });
-        return false;
+        return respondWith(clearQueue(), sendResponse);
 
       default:
         return false;

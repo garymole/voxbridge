@@ -126,74 +126,92 @@ const SHADOW_CSS = `
   }
 `;
 
-class PageHudOverlay {
-  private host: HTMLDivElement | null = null;
-  private shadow: ShadowRoot | null = null;
-  private hudEl: HTMLDivElement | null = null;
-  private dotEl: HTMLSpanElement | null = null;
-  private badgeEl: HTMLSpanElement | null = null;
-  private metaEl: HTMLSpanElement | null = null;
-  private captionWrapEl: HTMLDivElement | null = null;
-  private translatedEl: HTMLDivElement | null = null;
-  private sourceEl: HTMLDivElement | null = null;
-  private errorEl: HTMLDivElement | null = null;
+function el<K extends 'div' | 'span' | 'button'>(
+  tag: K, className: string, ...children: Array<Node | string>
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  node.className = className;
+  node.append(...children);
+  return node;
+}
 
-  private customPos: { x: number; y: number } | null = null;
+function requestButton(className: string, label: string, type: BackgroundRequest['type']) {
+  const button = el('button', className, label);
+  button.addEventListener('click', (e) => {
+    e.stopPropagation();
+    chrome.runtime.sendMessage({ type }).catch(() => {});
+  });
+  return button;
+}
+
+function buildHud() {
+  const dot = el('span', 'dot');
+  const badge = el('span', 'badge');
+  const meta = el('span', 'meta');
+  const clearBtn = requestButton('btn', '追赶', 'BG_CLEAR_QUEUE');
+  clearBtn.title = '清空当前积压的配音队列';
+  const stopBtn = requestButton('btn stop', '停止', 'BG_STOP_DUBBING');
+  const handle = el('div', 'top-row',
+    el('div', 'status-group', dot, badge, meta),
+    el('div', 'actions', clearBtn, stopBtn));
+  const error = el('div', 'err-text');
+  const translated = el('div', 'translated');
+  const source = el('div', 'source');
+  const captions = el('div', 'caption-wrap', translated, source);
+  const hud = el('div', 'hud', handle, error, captions);
+
+  const host = document.createElement('div');
+  host.id = HOST_ID;
+  const style = document.createElement('style');
+  style.textContent = SHADOW_CSS;
+  host.attachShadow({ mode: 'open' }).append(style, hud);
+  return { host, hud, handle, dot, badge, meta, error, captions, translated, source };
+}
+
+// Hides the element when there is nothing to show.
+function showText(node: HTMLElement, text: string | null): void {
+  if (text) node.textContent = text;
+  node.style.display = text ? 'block' : 'none';
+}
+
+function phaseLabel({ phase, isDubbing }: SessionState): string {
+  switch (phase) {
+    case 'connecting': return '正在连接同传模型...';
+    case 'reconnecting': return '正在重连...';
+    case 'error': return '同传异常';
+    default: return isDubbing ? '同传配音中' : '正在监听视频原声';
+  }
+}
+
+class PageHudOverlay {
+  private ui: ReturnType<typeof buildHud> | null = null;
   private visible = false;
 
   constructor() {
     document.addEventListener('fullscreenchange', () => {
-      if (this.visible) {
-        this.mountHost();
-      }
+      if (this.visible) this.mountHost();
     });
   }
 
   sync(state: SessionState, showOverlay: boolean, showTranscript: boolean): void {
-    const shouldShow = showOverlay && state.phase !== 'idle';
-    if (!shouldShow) {
-      this.hide();
+    this.visible = showOverlay && state.phase !== 'idle';
+    if (!this.visible) {
+      this.ui?.host.remove();
       return;
     }
 
-    this.visible = true;
-    this.ensureDom();
+    if (!this.ui) {
+      this.ui = buildHud();
+      this.enableDragging(this.ui.handle, this.ui.hud);
+    }
     this.mountHost();
 
-    if (
-      !this.hudEl ||
-      !this.dotEl ||
-      !this.badgeEl ||
-      !this.metaEl ||
-      !this.captionWrapEl ||
-      !this.translatedEl ||
-      !this.sourceEl ||
-      !this.errorEl
-    ) {
-      return;
-    }
-
-    this.hudEl.classList.toggle('dubbing', state.isDubbing);
-    this.hudEl.classList.toggle('error', state.phase === 'error');
-
-    this.dotEl.className = 'dot';
-    if (state.phase === 'connecting' || state.phase === 'reconnecting') {
-      this.dotEl.classList.add('connecting');
-    } else if (state.phase === 'error') {
-      this.dotEl.classList.add('error');
-    }
-
-    const phaseLabel =
-      state.phase === 'connecting'
-        ? '正在连接同传模型...'
-        : state.phase === 'reconnecting'
-          ? '正在重连...'
-          : state.phase === 'error'
-            ? '同传异常'
-            : state.isDubbing
-              ? '同传配音中'
-              : '正在监听视频原声';
-    this.badgeEl.textContent = phaseLabel;
+    const { hud, dot, badge, meta, error, captions, translated, source } = this.ui;
+    const connecting = state.phase === 'connecting' || state.phase === 'reconnecting';
+    hud.classList.toggle('dubbing', state.isDubbing);
+    hud.classList.toggle('error', state.phase === 'error');
+    dot.className = connecting ? 'dot connecting' : state.phase === 'error' ? 'dot error' : 'dot';
+    badge.textContent = phaseLabel(state);
 
     const metaParts: string[] = [];
     if (state.captureSource === 'video') metaParts.push('静音直采');
@@ -203,139 +221,22 @@ class PageHudOverlay {
     if (state.queuedAudioMs > 250) {
       metaParts.push(`缓冲 ${(state.queuedAudioMs / 1000).toFixed(1)}s`);
     }
-    this.metaEl.textContent = metaParts.join(' · ');
+    meta.textContent = metaParts.join(' · ');
 
-    if (state.errorMessage) {
-      this.errorEl.textContent = state.errorMessage;
-      this.errorEl.style.display = 'block';
-    } else {
-      this.errorEl.style.display = 'none';
-    }
-
-    const hasCaption =
-      showTranscript &&
-      Boolean(
-        state.lastTranslatedText || state.lastSourceText || state.statusDetail
-      );
+    showText(error, state.errorMessage);
+    const hasCaption = showTranscript &&
+      Boolean(state.lastTranslatedText || state.lastSourceText || state.statusDetail);
+    captions.style.display = hasCaption ? 'block' : 'none';
     if (hasCaption) {
-      this.captionWrapEl.style.display = 'block';
-      this.translatedEl.textContent =
-        state.lastTranslatedText || state.statusDetail || '...';
-      if (state.lastSourceText) {
-        this.sourceEl.textContent = state.lastSourceText;
-        this.sourceEl.style.display = 'block';
-      } else {
-        this.sourceEl.style.display = 'none';
-      }
-    } else {
-      this.captionWrapEl.style.display = 'none';
+      translated.textContent = state.lastTranslatedText || state.statusDetail || '...';
+      showText(source, state.lastSourceText);
     }
-  }
-
-  hide(): void {
-    this.visible = false;
-    if (this.host && this.host.parentElement) {
-      this.host.remove();
-    }
-  }
-
-  private ensureDom(): void {
-    if (this.host && this.shadow) return;
-
-    const host = document.createElement('div');
-    host.id = HOST_ID;
-    const shadow = host.attachShadow({ mode: 'open' });
-
-    const style = document.createElement('style');
-    style.textContent = SHADOW_CSS;
-
-    const hud = document.createElement('div');
-    hud.className = 'hud';
-
-    const topRow = document.createElement('div');
-    topRow.className = 'top-row';
-
-    const statusGroup = document.createElement('div');
-    statusGroup.className = 'status-group';
-
-    const dot = document.createElement('span');
-    dot.className = 'dot';
-    const badge = document.createElement('span');
-    badge.className = 'badge';
-    const meta = document.createElement('span');
-    meta.className = 'meta';
-
-    statusGroup.append(dot, badge, meta);
-
-    const actions = document.createElement('div');
-    actions.className = 'actions';
-
-    const clearBtn = document.createElement('button');
-    clearBtn.className = 'btn';
-    clearBtn.textContent = '追赶';
-    clearBtn.title = '清空当前积压的配音队列';
-    clearBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const req: BackgroundRequest = { type: 'BG_CLEAR_QUEUE' };
-      chrome.runtime.sendMessage(req).catch(() => {});
-    });
-
-    const stopBtn = document.createElement('button');
-    stopBtn.className = 'btn stop';
-    stopBtn.textContent = '停止';
-    stopBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const req: BackgroundRequest = { type: 'BG_STOP_DUBBING' };
-      chrome.runtime.sendMessage(req).catch(() => {});
-    });
-
-    actions.append(clearBtn, stopBtn);
-    topRow.append(statusGroup, actions);
-
-    const errorEl = document.createElement('div');
-    errorEl.className = 'err-text';
-    errorEl.style.display = 'none';
-
-    const captionWrap = document.createElement('div');
-    captionWrap.className = 'caption-wrap';
-    captionWrap.style.display = 'none';
-
-    const translatedEl = document.createElement('div');
-    translatedEl.className = 'translated';
-    const sourceEl = document.createElement('div');
-    sourceEl.className = 'source';
-
-    captionWrap.append(translatedEl, sourceEl);
-    hud.append(topRow, errorEl, captionWrap);
-
-    shadow.append(style, hud);
-
-    this.enableDragging(topRow, hud);
-
-    this.host = host;
-    this.shadow = shadow;
-    this.hudEl = hud;
-    this.dotEl = dot;
-    this.badgeEl = badge;
-    this.metaEl = meta;
-    this.captionWrapEl = captionWrap;
-    this.translatedEl = translatedEl;
-    this.sourceEl = sourceEl;
-    this.errorEl = errorEl;
   }
 
   private mountHost(): void {
-    if (!this.host) return;
+    if (!this.ui) return;
     const container = document.fullscreenElement || document.documentElement;
-    if (this.host.parentElement !== container) {
-      container.appendChild(this.host);
-    }
-    if (this.customPos && this.hudEl) {
-      this.hudEl.style.left = `${this.customPos.x}px`;
-      this.hudEl.style.top = `${this.customPos.y}px`;
-      this.hudEl.style.bottom = 'auto';
-      this.hudEl.style.transform = 'none';
-    }
+    if (this.ui.host.parentElement !== container) container.appendChild(this.ui.host);
   }
 
   private enableDragging(handle: HTMLElement, hud: HTMLElement): void {
@@ -356,22 +257,14 @@ class PageHudOverlay {
       if (!dragging) return;
       const x = Math.max(8, Math.min(window.innerWidth - 180, e.clientX - offsetX));
       const y = Math.max(8, Math.min(window.innerHeight - 60, e.clientY - offsetY));
-      this.customPos = { x, y };
       hud.style.left = `${x}px`;
       hud.style.top = `${y}px`;
       hud.style.bottom = 'auto';
       hud.style.transform = 'none';
     });
 
-    handle.addEventListener('pointerup', (e) => {
-      if (!dragging) return;
-      dragging = false;
-      try {
-        handle.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-    });
+    // The browser releases pointer capture by itself after pointerup.
+    handle.addEventListener('pointerup', () => { dragging = false; });
   }
 }
 

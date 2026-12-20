@@ -2,95 +2,41 @@ import fs from 'node:fs';
 import path from 'node:path';
 import esbuild from 'esbuild';
 
-const watch = process.argv.includes('--watch');
-const rootDir = process.cwd();
-const distDir = path.join(rootDir, 'dist');
-
-function copyStaticAssets() {
-  fs.mkdirSync(distDir, { recursive: true });
-  fs.cpSync(path.join(rootDir, 'public'), distDir, { recursive: true });
-
-  const staticFiles = [
-    ['src/offscreen/offscreen.html', 'offscreen.html'],
-    ['src/popup/popup.html', 'popup.html'],
-    ['src/popup/popup.css', 'popup.css'],
-    ['src/options/options.html', 'options.html'],
-    ['src/options/options.css', 'options.css'],
-    ['src/content/content.css', 'content.css'],
-  ];
-
-  for (const [srcRel, destRel] of staticFiles) {
-    const srcPath = path.join(rootDir, srcRel);
-    const destPath = path.join(distDir, destRel);
-    if (fs.existsSync(srcPath)) {
-      fs.mkdirSync(path.dirname(destPath), { recursive: true });
-      fs.copyFileSync(srcPath, destPath);
-    }
-  }
-}
-
-const builds = [
-  {
-    entryPoints: ['src/background/index.ts'],
-    outfile: 'dist/background.js',
-    format: 'esm',
-  },
-  {
-    entryPoints: ['src/offscreen/index.ts'],
-    outfile: 'dist/offscreen.js',
-    format: 'iife',
-  },
-  {
-    entryPoints: ['src/offscreen/pcm-capture-worklet.ts'],
-    outfile: 'dist/pcm-capture-worklet.js',
-    format: 'iife',
-  },
-  {
-    entryPoints: ['src/popup/index.ts'],
-    outfile: 'dist/popup.js',
-    format: 'iife',
-  },
-  {
-    entryPoints: ['src/options/index.ts'],
-    outfile: 'dist/options.js',
-    format: 'iife',
-  },
-  {
-    entryPoints: ['src/content/index.ts'],
-    outfile: 'dist/content.js',
-    format: 'iife',
-  },
+const staticFiles = [
+  'src/offscreen/offscreen.html',
+  'src/popup/popup.html',
+  'src/popup/popup.css',
+  'src/options/options.html',
+  'src/options/options.css',
+  'src/content/content.css',
 ];
 
-const commonOptions = {
-  bundle: true,
-  sourcemap: false,
-  target: ['chrome120'],
-  logLevel: 'info',
-  define: {
-    'process.env.NODE_ENV': '"production"',
-  },
+const scripts = {
+  background: 'src/background/index.ts',
+  offscreen: 'src/offscreen/index.ts',
+  'pcm-capture-worklet': 'src/offscreen/pcm-capture-worklet.ts',
+  popup: 'src/popup/index.ts',
+  options: 'src/options/index.ts',
+  content: 'src/content/index.ts',
 };
 
-async function run() {
-  copyStaticAssets();
+fs.cpSync('public', 'dist', { recursive: true });
+for (const file of staticFiles) fs.copyFileSync(file, path.join('dist', path.basename(file)));
 
-  if (watch) {
-    const contexts = await Promise.all(
-      builds.map((cfg) => esbuild.context({ ...commonOptions, ...cfg }))
-    );
-    await Promise.all(contexts.map((ctx) => ctx.watch()));
-    console.log('[VoxBridge] Watching for changes...');
-    return;
-  }
+const builds = Object.entries(scripts).map(([name, entry]) => ({
+  entryPoints: [entry],
+  outfile: `dist/${name}.js`,
+  format: name === 'background' ? 'esm' : 'iife', // The manifest loads the worker as a module.
+  bundle: true,
+  target: ['chrome120'],
+  logLevel: 'info',
+}));
 
-  await Promise.all(
-    builds.map((cfg) => esbuild.build({ ...commonOptions, ...cfg }))
-  );
+if (process.argv.includes('--watch')) {
+  const contexts = await Promise.all(builds.map((options) => esbuild.context(options)));
+  await Promise.all(contexts.map((context) => context.watch()));
+  console.log('[VoxBridge] Watching for changes...');
+} else {
+  await Promise.all(builds.map((options) => esbuild.build(options)));
   console.log('[VoxBridge] Build completed -> dist/');
 }
-
-run().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});

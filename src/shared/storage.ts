@@ -1,4 +1,4 @@
-import { pipelineKey } from './endpoints';
+import { pipelineBaseUrl, pipelineKey } from './endpoints';
 import { OPENAI_VOICES, type AppSettings, type SessionState } from './types';
 
 const CURRENT_SCHEMA_VERSION = 4;
@@ -79,7 +79,6 @@ export const INITIAL_SESSION_STATE: SessionState = {
   phase: 'idle',
   captureSource: 'tab',
   tabId: null,
-  tabTitle: '',
   engine: DEFAULT_SETTINGS.engine,
   sourceLanguage: DEFAULT_SETTINGS.translation.sourceLanguage,
   targetLanguage: DEFAULT_SETTINGS.translation.targetLanguage,
@@ -93,19 +92,16 @@ export const INITIAL_SESSION_STATE: SessionState = {
   statusDetail: '',
   lastSourceText: '',
   lastTranslatedText: '',
-  history: [],
   errorMessage: null,
-  startedAt: null,
   segmentsTranslated: 0,
 };
 
-const STORAGE_KEY = 'voxbridge_settings_v1';
+export const STORAGE_KEY = 'voxbridge_settings_v1';
 
 function mergeObject<T extends object>(base: T, override?: Partial<T>): T {
-  if (!override) return { ...base };
   const result = { ...base };
   for (const key of Object.keys(base) as Array<keyof T>) {
-    const val = override[key];
+    const val = override?.[key];
     if (val !== undefined) {
       result[key] = val;
     }
@@ -172,10 +168,10 @@ function replaceRetiredModels(s: AppSettings): void {
     }
   }
 
-  p.asrModel = currentModel(p.asrBaseUrl || p.baseUrl, p.asrModel);
-  p.llmModel = currentModel(p.llmBaseUrl || p.baseUrl, p.llmModel);
+  p.asrModel = currentModel(pipelineBaseUrl(p, 'asr'), p.asrModel);
+  p.llmModel = currentModel(pipelineBaseUrl(p, 'llm'), p.llmModel);
   // OpenAI offers no successor on /audio/speech, so fall back to browser speech.
-  if (hostOf(p.ttsBaseUrl || p.baseUrl) === 'api.openai.com' &&
+  if (hostOf(pipelineBaseUrl(p, 'tts')) === 'api.openai.com' &&
       OPENAI_SPEECH_MODELS.includes(p.ttsModel.trim())) {
     p.ttsProvider = 'browser-speech';
     p.ttsModel = '';
@@ -185,22 +181,13 @@ function replaceRetiredModels(s: AppSettings): void {
 export function normalizeSettings(raw?: Partial<AppSettings> | null): AppSettings {
   if (!raw) return structuredClone(DEFAULT_SETTINGS);
   const prevVersion = raw.schemaVersion ?? 1;
-  const openrouterAudio = mergeObject(
-    DEFAULT_SETTINGS.openrouterAudio,
-    raw.openrouterAudio
-  );
-  const openaiPipeline = mergeObject(
-    DEFAULT_SETTINGS.openaiPipeline,
-    raw.openaiPipeline
-  );
+  const openrouterAudio = mergeObject(DEFAULT_SETTINGS.openrouterAudio, raw.openrouterAudio);
+  const openaiPipeline = mergeObject(DEFAULT_SETTINGS.openaiPipeline, raw.openaiPipeline);
 
   // Migrate legacy v1 high VAD threshold (0.015) so quiet YouTube/web videos trigger reliably
   if (prevVersion < 2) {
-    if (openrouterAudio.vadThreshold === 0.015) {
-      openrouterAudio.vadThreshold = DEFAULT_SETTINGS.openrouterAudio.vadThreshold;
-    }
-    if (openaiPipeline.vadThreshold === 0.015) {
-      openaiPipeline.vadThreshold = DEFAULT_SETTINGS.openaiPipeline.vadThreshold;
+    for (const vad of [openrouterAudio, openaiPipeline]) {
+      if (vad.vadThreshold === 0.015) vad.vadThreshold = 0.0035;
     }
   }
 
@@ -238,9 +225,7 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
 export async function patchSettings(
   updater: (current: AppSettings) => AppSettings
 ): Promise<AppSettings> {
-  const current = await loadSettings();
-  const next = updater(current);
-  return saveSettings(next);
+  return saveSettings(updater(await loadSettings()));
 }
 
 export function validateSettingsForStart(settings: AppSettings): string | null {
@@ -273,15 +258,14 @@ export function validateSettingsForStart(settings: AppSettings): string | null {
       return null;
 
     case 'openai-pipeline': {
-      const asrKey = pipelineKey(settings.openaiPipeline, 'asr');
-      const llmKey = pipelineKey(settings.openaiPipeline, 'llm');
-      const ttsKey = pipelineKey(settings.openaiPipeline, 'tts');
-      if (!asrKey) return '请配置 ASR 密钥，跨站接口需填写独立 Key。';
-      if (!llmKey) return '请配置 LLM 密钥，跨站接口需填写独立 Key。';
-      if (settings.openaiPipeline.ttsProvider === 'openai-api' && !ttsKey) {
+      const p = settings.openaiPipeline;
+      if (!pipelineKey(p, 'asr')) return '请配置 ASR 密钥，跨站接口需填写独立 Key。';
+      if (!pipelineKey(p, 'llm')) return '请配置 LLM 密钥，跨站接口需填写独立 Key。';
+      if (p.ttsProvider !== 'openai-api') return null;
+      if (!pipelineKey(p, 'tts')) {
         return '请先配置语音合成（TTS）API Key，或将 TTS 切换为「浏览器内置语音」。';
       }
-      if (settings.openaiPipeline.ttsProvider === 'openai-api' && !settings.openaiPipeline.ttsModel.trim()) {
+      if (!p.ttsModel.trim()) {
         return '请填写语音合成（TTS）模型，或将 TTS 切换为「浏览器内置语音」。';
       }
       return null;

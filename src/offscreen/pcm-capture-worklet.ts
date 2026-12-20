@@ -1,3 +1,5 @@
+import { clampSample, floatToInt16Sample } from '../audio/pcm';
+
 /**
  * AudioWorkletProcessor that downmixes incoming tab audio to mono,
  * resamples smoothly to the engine's target sample rate (16kHz or 24kHz),
@@ -27,10 +29,9 @@ declare const sampleRate: number;
 class PcmCaptureWorklet extends AudioWorkletProcessor {
   private targetSampleRate: number;
   private chunkSamples: number;
-  private outBuffer: Int16Array;
+  private outBuffer: Int16Array<ArrayBuffer>;
   private outIndex = 0;
   private phase = 0;
-  private lastSample = 0;
   private lpState = 0;
   private monoBuf = new Float32Array(128);
   private sumSq = 0;
@@ -50,12 +51,8 @@ class PcmCaptureWorklet extends AudioWorkletProcessor {
     );
     this.outBuffer = new Int16Array(this.chunkSamples);
 
-    this.port.onmessage = (event: MessageEvent) => {
-      const msg = event.data as { type?: string };
-      if (msg?.type === 'stop') {
-        this.stopped = true;
-      }
-    };
+    // The mixer only ever sends a stop message.
+    this.port.onmessage = () => { this.stopped = true; };
   }
 
   process(inputs: Float32Array[][]): boolean {
@@ -75,55 +72,30 @@ class PcmCaptureWorklet extends AudioWorkletProcessor {
     const mono = this.monoBuf;
 
     // Downmix to mono + apply gentle 1-pole anti-aliasing lowpass when downsampling
-    if (ratio > 1.05) {
-      const cutoffHz = this.targetSampleRate * 0.42;
-      const rc = 1 / (2 * Math.PI * cutoffHz);
-      const dt = 1 / sampleRate;
-      const alpha = dt / (rc + dt);
-      for (let i = 0; i < frameCount; i++) {
-        const raw = ch1
-          ? 0.5 * ((ch0[i] ?? 0) + (ch1[i] ?? 0))
-          : (ch0[i] ?? 0);
-        this.lpState += alpha * (raw - this.lpState);
-        mono[i] = this.lpState;
-      }
-    } else {
-      for (let i = 0; i < frameCount; i++) {
-        mono[i] = ch1
-          ? 0.5 * ((ch0[i] ?? 0) + (ch1[i] ?? 0))
-          : (ch0[i] ?? 0);
-      }
+    const lowpass = ratio > 1.05;
+    const rc = 1 / (2 * Math.PI * this.targetSampleRate * 0.42);
+    const dt = 1 / sampleRate;
+    const alpha = dt / (rc + dt);
+    for (let i = 0; i < frameCount; i++) {
+      const raw = ch1 ? 0.5 * ((ch0[i] ?? 0) + (ch1[i] ?? 0)) : (ch0[i] ?? 0);
+      if (lowpass) this.lpState += alpha * (raw - this.lpState);
+      mono[i] = lowpass ? this.lpState : raw;
     }
 
-    // Resample via fractional step with linear interpolation across frame boundaries
+    // Resample via fractional step with linear interpolation, keeping the phase across frames
     while (this.phase < frameCount) {
       const idx = Math.floor(this.phase);
-      const frac = this.phase - idx;
-
-      const s0 = idx < 0 ? this.lastSample : (mono[idx] ?? 0);
-      const nextIdx = idx + 1;
-      const s1 = nextIdx < frameCount ? (mono[nextIdx] ?? 0) : s0;
-
-      let sample = s0 + (s1 - s0) * frac;
-      if (sample > 1) sample = 1;
-      else if (sample < -1) sample = -1;
+      const s0 = mono[idx] ?? 0;
+      const s1 = idx + 1 < frameCount ? (mono[idx + 1] ?? 0) : s0;
+      const sample = clampSample(s0 + (s1 - s0) * (this.phase - idx));
 
       this.sumSq += sample * sample;
-      this.outBuffer[this.outIndex++] =
-        sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff);
+      this.outBuffer[this.outIndex++] = floatToInt16Sample(sample);
 
       if (this.outIndex >= this.chunkSamples) {
+        const { buffer } = this.outBuffer;
         const rms = Math.sqrt(this.sumSq / this.chunkSamples);
-        const payload = this.outBuffer;
-        this.port.postMessage(
-          {
-            type: 'pcm',
-            buffer: payload.buffer,
-            rms,
-            sampleRate: this.targetSampleRate,
-          },
-          [payload.buffer]
-        );
+        this.port.postMessage({ buffer, rms }, [buffer]);
         this.outBuffer = new Int16Array(this.chunkSamples);
         this.outIndex = 0;
         this.sumSq = 0;
@@ -133,8 +105,6 @@ class PcmCaptureWorklet extends AudioWorkletProcessor {
     }
 
     this.phase -= frameCount;
-    this.lastSample = mono[frameCount - 1] ?? 0;
-
     return true;
   }
 }

@@ -9,13 +9,14 @@ import {
   buildSimultaneousInterpreterPrompt,
   getTargetLanguageName,
 } from '../shared/prompts';
+import { trimBaseUrl } from '../shared/endpoints';
 import type { OpenRouterAudioConfig, TranslationConfig } from '../shared/types';
 import type { TranslationEngineCallbacks } from './types';
 
 const MAX_RECENT_TRANSLATIONS = 4;
 const OPENROUTER_PCM_OUTPUT_RATE = 24000;
 
-export interface OpenRouterStreamChunk {
+interface OpenRouterStreamChunk {
   choices?: Array<{
     error?: { message?: string };
     finish_reason?: string;
@@ -44,11 +45,7 @@ export function buildOpenRouterAudioRequestBody(
       ? `${systemPrompt}\n\nRecent translated output (for continuity only — do NOT repeat this text):\n${recentTranslations.join('\n')}`
       : systemPrompt;
 
-  const messages: Array<Record<string, unknown>> = [
-    { role: 'system', content: systemContent },
-  ];
-
-  messages.push({
+  const messages = [{ role: 'system', content: systemContent }, {
     role: 'user',
     content: [
       {
@@ -63,7 +60,7 @@ export function buildOpenRouterAudioRequestBody(
         },
       },
     ],
-  });
+  }];
 
   if (config.outputMode === 'native-audio') {
     return {
@@ -92,33 +89,16 @@ export function decodeStreamingPcm16Fragment(
   base64: string,
   carryByte: number | null
 ): { pcm: Int16Array; nextCarryByte: number | null } {
-  const decoded = base64ToBytes(base64);
-  if (decoded.length === 0) {
-    return { pcm: new Int16Array(0), nextCarryByte: carryByte };
-  }
-
-  let combined: Uint8Array;
+  let bytes = base64ToBytes(base64);
   if (carryByte !== null) {
-    combined = new Uint8Array(decoded.length + 1);
-    combined[0] = carryByte;
-    combined.set(decoded, 1);
-  } else {
-    combined = decoded;
+    const decoded = bytes;
+    bytes = new Uint8Array(decoded.length + 1);
+    bytes[0] = carryByte;
+    bytes.set(decoded, 1);
   }
-
-  const hasTrailingOdd = combined.length % 2 === 1;
-  const evenLength = hasTrailingOdd ? combined.length - 1 : combined.length;
-  const nextCarryByte = hasTrailingOdd ? (combined[evenLength] ?? null) : null;
-
-  if (evenLength === 0) {
-    return { pcm: new Int16Array(0), nextCarryByte };
-  }
-
-  const aligned = new Uint8Array(evenLength);
-  aligned.set(combined.subarray(0, evenLength));
   return {
-    pcm: new Int16Array(aligned.buffer),
-    nextCarryByte,
+    pcm: new Int16Array(bytes.buffer, 0, bytes.length >> 1),
+    nextCarryByte: bytes.length % 2 ? bytes.at(-1)! : null,
   };
 }
 
@@ -206,7 +186,7 @@ export async function requestOpenRouter(
   signal: AbortSignal,
   onFrame: (pcm: Int16Array, transcript: string) => Promise<void>
 ): Promise<AudioResponse> {
-  const base = config.baseUrl.trim().replace(/\/+$/, '');
+  const base = trimBaseUrl(config.baseUrl);
   async function post(path: string, payload: Record<string, unknown>) {
     signal.throwIfAborted();
     const res = await fetch(base + path, {

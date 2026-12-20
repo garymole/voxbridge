@@ -1,4 +1,4 @@
-import { int16ToFloat32, rmsToMeterLevel } from './pcm';
+import { computeRmsFloat32, int16ToFloat32, rmsToMeterLevel } from './pcm';
 import {
   clampStretchRate,
   isUnityRate,
@@ -7,8 +7,8 @@ import {
 } from './time-stretch';
 import type { AudioMixerConfig } from '../shared/types';
 
-export interface AudioMixerCallbacks {
-  onPcmChunk: (pcm: Int16Array, rms: number, sampleRate: number) => void;
+interface AudioMixerCallbacks {
+  onPcmChunk: (pcm: Int16Array, rms: number) => void;
   onTelemetry: (telemetry: {
     inputLevel: number;
     inputDb: number;
@@ -58,8 +58,7 @@ export class DubbingAudioMixer {
   private telemetryTimer: number | null = null;
   private latestInputRms = 0;
   private capturedChunks = 0;
-  private inputTimeDomain = new Float32Array(256);
-  private outputTimeDomain = new Float32Array(256);
+  private timeDomain = new Float32Array(256);
   private disposed = false;
 
   constructor(config: AudioMixerConfig, callbacks: AudioMixerCallbacks) {
@@ -157,21 +156,11 @@ export class DubbingAudioMixer {
     this.capturedChunks = 0;
     this.latestInputRms = 0;
 
-    workletNode.port.onmessage = (event: MessageEvent) => {
+    workletNode.port.onmessage = ({ data }: MessageEvent<{ buffer: ArrayBuffer; rms: number }>) => {
       if (this.disposed) return;
-      const msg = event.data as {
-        type?: string;
-        buffer?: ArrayBuffer;
-        rms?: number;
-        sampleRate?: number;
-      };
-      if (msg?.type === 'pcm' && msg.buffer) {
-        const pcm = new Int16Array(msg.buffer);
-        const rms = msg.rms ?? 0;
-        this.capturedChunks += 1;
-        this.latestInputRms = rms;
-        this.callbacks.onPcmChunk(pcm, rms, msg.sampleRate ?? captureSampleRate);
-      }
+      this.capturedChunks += 1;
+      this.latestInputRms = data.rms;
+      this.callbacks.onPcmChunk(new Int16Array(data.buffer), data.rms);
     };
 
     this.sourceNode = sourceNode;
@@ -190,12 +179,8 @@ export class DubbingAudioMixer {
   updateConfig(next: AudioMixerConfig): void {
     this.config = { ...next };
     if (!this.audioCtx || this.disposed) return;
-
-    const now = this.audioCtx.currentTime;
-    if (this.dubGain) {
-      this.dubGain.gain.setTargetAtTime(this.config.dubVolume, now, 0.04);
-    }
-    this.applyOriginalGain(now);
+    this.dubGain?.gain.setTargetAtTime(this.config.dubVolume, this.audioCtx.currentTime, 0.04);
+    this.applyOriginalGain();
   }
 
   /**
@@ -221,25 +206,17 @@ export class DubbingAudioMixer {
     const floatData = int16ToFloat32(pcm);
 
     if (isUnityRate(effectiveRate)) {
-      if (this.pcmStretcher?.hasPending()) {
-        this.flushPcmStretcher();
-      }
+      this.flushPcmStretcher();
       const playAt = this.computeStartAt(now);
       this.scheduleFloatChannels([floatData], sampleRate, playAt);
       return Math.round((playAt - now) * 1000);
     }
 
-    if (!this.pcmStretcher) {
-      this.pcmStretcher = new StreamingTimeStretcher(sampleRate, 1);
-    }
+    this.pcmStretcher ??= new StreamingTimeStretcher(sampleRate, 1);
     this.lastPcmRate = effectiveRate;
-    const [stretched] = this.pcmStretcher.process([floatData], effectiveRate);
-    if (stretched && stretched.length > 0) {
-      this.scheduleFloatChannels([stretched], sampleRate, startAt);
-    }
-    if (this.pcmStretcher.hasPending()) {
-      this.schedulePcmFlush();
-    }
+    const stretched = this.pcmStretcher.process([floatData], effectiveRate);
+    this.scheduleFloatChannels(stretched, sampleRate, startAt);
+    this.schedulePcmFlush();
     return Math.round((startAt - now) * 1000);
   }
 
@@ -258,9 +235,7 @@ export class DubbingAudioMixer {
     this.cancelPcmFlushTimer();
     const now = this.audioCtx.currentTime;
     this.handleTurnArrival(now);
-    if (this.pcmStretcher?.hasPending()) {
-      this.flushPcmStretcher();
-    }
+    this.flushPcmStretcher();
 
     const startAt = this.computeStartAt(now);
     const effectiveRate = this.computeEffectiveRate(startAt - now);
@@ -270,14 +245,11 @@ export class DubbingAudioMixer {
       return Math.round((startAt - now) * 1000);
     }
 
-    const numChannels = decoded.numberOfChannels || 1;
-    const channels = Array.from({ length: numChannels }, (_, c) =>
+    const channels = Array.from({ length: decoded.numberOfChannels || 1 }, (_, c) =>
       decoded.getChannelData(c)
     );
     const stretched = timeStretchAudio(channels, decoded.sampleRate, effectiveRate);
-    if ((stretched[0]?.length ?? 0) > 0) {
-      this.scheduleFloatChannels(stretched, decoded.sampleRate, startAt);
-    }
+    this.scheduleFloatChannels(stretched, decoded.sampleRate, startAt);
     return Math.round((startAt - now) * 1000);
   }
 
@@ -342,11 +314,7 @@ export class DubbingAudioMixer {
       }
     }
     this.activeSources.clear();
-    if (this.audioCtx) {
-      this.nextPlayTime = this.audioCtx.currentTime;
-    } else {
-      this.nextPlayTime = 0;
-    }
+    this.nextPlayTime = this.audioCtx?.currentTime ?? 0;
     if (typeof speechSynthesis !== 'undefined') {
       speechSynthesis.cancel();
     }
@@ -363,22 +331,10 @@ export class DubbingAudioMixer {
       clearInterval(this.telemetryTimer);
       this.telemetryTimer = null;
     }
-    if (this.duckReleaseTimer !== null) {
-      clearTimeout(this.duckReleaseTimer);
-      this.duckReleaseTimer = null;
-    }
 
-    if (this.workletNode) {
-      try {
-        this.workletNode.port.postMessage({ type: 'stop' });
-        this.workletNode.disconnect();
-      } catch {
-        // ignore
-      }
-      this.workletNode = null;
-    }
-
+    this.workletNode?.port.postMessage({ type: 'stop' });
     for (const node of [
+      this.workletNode,
       this.sourceNode,
       this.inputAnalyser,
       this.originalGain,
@@ -386,28 +342,13 @@ export class DubbingAudioMixer {
       this.limiter,
       this.outputAnalyser,
     ]) {
-      try {
-        node?.disconnect();
-      } catch {
-        // ignore
-      }
+      node?.disconnect();
     }
+    for (const track of this.mediaStream?.getTracks() ?? []) track.stop();
+    this.mediaStream = null;
 
-    if (this.mediaStream) {
-      for (const track of this.mediaStream.getTracks()) {
-        track.stop();
-      }
-      this.mediaStream = null;
-    }
-
-    if (this.audioCtx) {
-      try {
-        await this.audioCtx.close();
-      } catch {
-        // ignore
-      }
-      this.audioCtx = null;
-    }
+    await this.audioCtx?.close().catch(() => {});
+    this.audioCtx = null;
   }
 
   private handleTurnArrival(now: number): void {
@@ -418,7 +359,7 @@ export class DubbingAudioMixer {
     this.lastEnqueueAt = now;
     if (startsTurn && queuedSec > MAX_BACKLOG_SEC) {
       this.clearQueue();
-    } else if (startsTurn && this.pcmStretcher?.hasPending()) {
+    } else if (startsTurn) {
       this.flushPcmStretcher();
     }
   }
@@ -430,14 +371,13 @@ export class DubbingAudioMixer {
   private computeEffectiveRate(backlogSec: number): number {
     let effectiveRate = clampStretchRate(this.config.speechRate);
     if (this.config.autoCatchUp) {
-      const backlog = Math.max(0, backlogSec);
-      if (backlog > 5.5) {
+      if (backlogSec > 5.5) {
         effectiveRate = Math.max(effectiveRate, Math.min(1.4, effectiveRate + 0.22));
-      } else if (backlog > 3.0) {
+      } else if (backlogSec > 3.0) {
         effectiveRate = Math.max(effectiveRate, Math.min(1.28, effectiveRate + 0.12));
       }
     }
-    return clampStretchRate(effectiveRate);
+    return effectiveRate;
   }
 
   private cancelPcmFlushTimer(): void {
@@ -465,13 +405,10 @@ export class DubbingAudioMixer {
     if (!this.audioCtx || !this.dubGain || this.disposed || !this.pcmStretcher?.hasPending()) {
       return;
     }
-    const sampleRate = this.pcmStretcher.sampleRate;
-    const [tail] = this.pcmStretcher.flush(this.lastPcmRate);
-    if (!tail || tail.length === 0) return;
-
+    const tail = this.pcmStretcher.flush(this.lastPcmRate);
     const now = this.audioCtx.currentTime;
     const startAt = this.nextPlayTime > now ? this.nextPlayTime : now + 0.02;
-    this.scheduleFloatChannels([tail], sampleRate, startAt);
+    this.scheduleFloatChannels(tail, this.pcmStretcher.sampleRate, startAt);
   }
 
   private scheduleFloatChannels(
@@ -483,9 +420,7 @@ export class DubbingAudioMixer {
     const length = channels[0]?.length ?? 0;
     if (length === 0) return;
     const buffer = this.audioCtx.createBuffer(channels.length, length, sampleRate);
-    for (let c = 0; c < channels.length; c++) {
-      buffer.getChannelData(c).set(channels[c]!);
-    }
+    channels.forEach((samples, c) => buffer.getChannelData(c).set(samples));
     this.scheduleReadyBuffer(buffer, startAt);
   }
 
@@ -510,52 +445,39 @@ export class DubbingAudioMixer {
   }
 
   private refreshDubbingState(immediateRelease = false): void {
-    const activeNow = this.activeSources.size > 0 || this.browserSpeechActive;
-
-    if (activeNow) {
-      if (this.duckReleaseTimer !== null) {
-        clearTimeout(this.duckReleaseTimer);
-        this.duckReleaseTimer = null;
-      }
-      if (!this.isDubbing) {
-        this.isDubbing = true;
-        if (this.audioCtx) this.applyOriginalGain(this.audioCtx.currentTime);
-      }
-      return;
-    }
-
-    if (!this.isDubbing) return;
-
-    if (immediateRelease) {
-      if (this.duckReleaseTimer !== null) {
-        clearTimeout(this.duckReleaseTimer);
-        this.duckReleaseTimer = null;
-      }
-      this.isDubbing = false;
-      if (this.audioCtx) this.applyOriginalGain(this.audioCtx.currentTime);
-      return;
-    }
-
-    // Short release hold prevents volume pumping between consecutive sentences
-    if (this.duckReleaseTimer === null) {
+    const active = this.activeSources.size > 0 || this.browserSpeechActive;
+    if (active || immediateRelease) {
+      if (this.duckReleaseTimer !== null) clearTimeout(this.duckReleaseTimer);
+      this.duckReleaseTimer = null;
+      this.setDubbing(active);
+    } else if (this.isDubbing && this.duckReleaseTimer === null) {
+      // Short release hold prevents volume pumping between consecutive sentences
       this.duckReleaseTimer = window.setTimeout(() => {
         this.duckReleaseTimer = null;
-        if (this.activeSources.size === 0 && !this.browserSpeechActive) {
-          this.isDubbing = false;
-          if (this.audioCtx) this.applyOriginalGain(this.audioCtx.currentTime);
-        }
+        this.setDubbing(false);
       }, 320);
     }
   }
 
-  private applyOriginalGain(now: number): void {
-    if (!this.originalGain) return;
-    const targetGain =
-      this.isDubbing && this.config.autoDucking
-        ? Math.min(this.config.originalVolume, this.config.duckedOriginalVolume)
-        : this.config.originalVolume;
+  private setDubbing(active: boolean): void {
+    if (this.isDubbing === active) return;
+    this.isDubbing = active;
+    this.applyOriginalGain();
+  }
+
+  private applyOriginalGain(): void {
+    if (!this.audioCtx || !this.originalGain) return;
+    const { originalVolume, duckedOriginalVolume, autoDucking } = this.config;
+    const targetGain = this.isDubbing && autoDucking
+      ? Math.min(originalVolume, duckedOriginalVolume)
+      : originalVolume;
     const timeConstant = this.isDubbing ? 0.045 : 0.16;
-    this.originalGain.gain.setTargetAtTime(targetGain, now, timeConstant);
+    this.originalGain.gain.setTargetAtTime(targetGain, this.audioCtx.currentTime, timeConstant);
+  }
+
+  private analyserRms(analyser: AnalyserNode): number {
+    analyser.getFloatTimeDomainData(this.timeDomain);
+    return computeRmsFloat32(this.timeDomain);
   }
 
   private emitTelemetry(): void {
@@ -565,38 +487,19 @@ export class DubbingAudioMixer {
       void this.audioCtx.resume().catch(() => {});
     }
 
-    let analyserRms = 0;
-    if (this.inputAnalyser) {
-      this.inputAnalyser.getFloatTimeDomainData(this.inputTimeDomain);
-      let sumSq = 0;
-      for (let i = 0; i < this.inputTimeDomain.length; i++) {
-        const s = this.inputTimeDomain[i] ?? 0;
-        sumSq += s * s;
-      }
-      analyserRms = Math.sqrt(sumSq / this.inputTimeDomain.length);
-    }
-
-    const effectiveRms = Math.max(this.latestInputRms, analyserRms);
-    const { level: inputLevel, db: inputDb } = rmsToMeterLevel(effectiveRms);
+    const analyserRms = this.inputAnalyser ? this.analyserRms(this.inputAnalyser) : 0;
+    const input = rmsToMeterLevel(Math.max(this.latestInputRms, analyserRms));
 
     let outputLevel = 0;
     if (this.outputAnalyser && this.activeSources.size > 0) {
-      this.outputAnalyser.getFloatTimeDomainData(this.outputTimeDomain);
-      let sumSq = 0;
-      for (let i = 0; i < this.outputTimeDomain.length; i++) {
-        const s = this.outputTimeDomain[i] ?? 0;
-        sumSq += s * s;
-      }
-      outputLevel = rmsToMeterLevel(
-        Math.sqrt(sumSq / this.outputTimeDomain.length)
-      ).level;
+      outputLevel = rmsToMeterLevel(this.analyserRms(this.outputAnalyser)).level;
     } else if (this.browserSpeechActive) {
       outputLevel = 0.65;
     }
 
     this.callbacks.onTelemetry({
-      inputLevel,
-      inputDb,
+      inputLevel: input.level,
+      inputDb: input.db,
       outputLevel,
       isDubbing: this.isDubbing,
       queuedAudioMs: this.getQueuedAudioMs(),

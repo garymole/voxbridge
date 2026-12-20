@@ -24,14 +24,6 @@ export function resampleToInt16(
 ): Int16Array {
   if (input.length === 0) return new Int16Array(0);
 
-  if (inputSampleRate === targetSampleRate) {
-    const out = new Int16Array(input.length);
-    for (let i = 0; i < input.length; i++) {
-      out[i] = floatToInt16Sample(input[i] ?? 0);
-    }
-    return out;
-  }
-
   const ratio = inputSampleRate / targetSampleRate;
   const outputLength = Math.max(1, Math.round(input.length / ratio));
   const out = new Int16Array(outputLength);
@@ -40,22 +32,14 @@ export function resampleToInt16(
     // Downsampling: average over each input window to reduce high-frequency aliasing.
     let offsetBuffer = 0;
     for (let i = 0; i < outputLength; i++) {
-      const nextOffsetBuffer = Math.min(
-        input.length,
-        Math.round((i + 1) * ratio)
-      );
+      const nextOffsetBuffer = Math.min(input.length, Math.round((i + 1) * ratio));
       let accum = 0;
-      let count = 0;
-      for (let j = offsetBuffer; j < nextOffsetBuffer; j++) {
-        accum += input[j] ?? 0;
-        count++;
-      }
-      const avg = count > 0 ? accum / count : (input[Math.min(offsetBuffer, input.length - 1)] ?? 0);
-      out[i] = floatToInt16Sample(avg);
+      for (let j = offsetBuffer; j < nextOffsetBuffer; j++) accum += input[j] ?? 0;
+      out[i] = floatToInt16Sample(accum / (nextOffsetBuffer - offsetBuffer));
       offsetBuffer = nextOffsetBuffer;
     }
   } else {
-    // Upsampling: linear interpolation.
+    // Same rate or upsampling: linear interpolation.
     for (let i = 0; i < outputLength; i++) {
       const pos = i * ratio;
       const idx = Math.floor(pos);
@@ -167,7 +151,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(parts.join(''));
 }
 
-export function base64ToBytes(base64: string): Uint8Array {
+export function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
@@ -183,10 +167,7 @@ export function int16ToBase64(pcm: Int16Array): string {
 
 export function base64ToInt16(base64: string): Int16Array {
   const bytes = base64ToBytes(base64);
-  const alignedLen = bytes.byteLength - (bytes.byteLength % 2);
-  const copy = new Uint8Array(alignedLen);
-  copy.set(bytes.subarray(0, alignedLen));
-  return new Int16Array(copy.buffer);
+  return new Int16Array(bytes.buffer, 0, bytes.length >> 1);
 }
 
 /**

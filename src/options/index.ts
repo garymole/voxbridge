@@ -1,3 +1,4 @@
+import { addOption, byId } from '../shared/dom';
 import { allowModelHosts, originOf } from '../shared/endpoints';
 import { testEngineConnection } from '../engines/factory';
 import {
@@ -6,21 +7,15 @@ import {
   saveSettings,
 } from '../shared/storage';
 import {
+  ENGINE_SETTINGS,
   GEMINI_VOICES,
   OPENAI_VOICES,
   SOURCE_LANGUAGES,
   TARGET_LANGUAGES,
   type AppSettings,
   type EngineId,
-  type OpenRouterOutputMode,
-  type TranslationStyle,
 } from '../shared/types';
-
-function byId<T extends HTMLElement>(id: string): T {
-  const el = document.getElementById(id);
-  if (!el) throw new Error(`Missing element #${id}`);
-  return el as T;
-}
+import { errorMessage } from '../shared/util';
 
 const testPreview = byId<HTMLAudioElement>('test-preview');
 let previewUrl = '';
@@ -47,70 +42,88 @@ const enginePanels: Record<EngineId, HTMLElement> = {
   'openai-pipeline': byId('section-openai-pipeline'),
 };
 
-// Gemini inputs
-const geminiApiKey = byId<HTMLInputElement>('gemini-api-key');
-const geminiBaseUrl = byId<HTMLInputElement>('gemini-base-url');
-const geminiModel = byId<HTMLInputElement>('gemini-model');
-const geminiVoice = byId<HTMLSelectElement>('gemini-voice');
-const geminiTranscription = byId<HTMLInputElement>('gemini-transcription');
-const geminiNoInterruption = byId<HTMLInputElement>('gemini-no-interruption');
+type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+// Numbers also carry their allowed range. Empty or invalid entries use DEFAULT_SETTINGS.
+type Fields<T> = { [K in keyof T]-?: T[K] extends number ? [HTMLInputElement, number, number] : Control };
 
-// OpenAI Realtime inputs
-const oaiRtApiKey = byId<HTMLInputElement>('oai-rt-api-key');
-const oaiRtBaseUrl = byId<HTMLInputElement>('oai-rt-base-url');
-const oaiRtModel = byId<HTMLInputElement>('oai-rt-model');
-const oaiRtVoice = byId<HTMLSelectElement>('oai-rt-voice');
-const oaiRtProtocol = byId<HTMLSelectElement>('oai-rt-protocol');
-const oaiRtAuthMode = byId<HTMLSelectElement>('oai-rt-auth-mode');
-const oaiRtSilence = byId<HTMLInputElement>('oai-rt-silence');
-const oaiRtThreshold = byId<HTMLInputElement>('oai-rt-threshold');
-const oaiRtNoInterruption = byId<HTMLInputElement>('oai-rt-no-interruption');
+const form = {
+  geminiLive: {
+    apiKey: byId<HTMLInputElement>('gemini-api-key'),
+    baseUrl: byId<HTMLInputElement>('gemini-base-url'),
+    model: byId<HTMLInputElement>('gemini-model'),
+    voice: byId<HTMLSelectElement>('gemini-voice'),
+    enableTranscription: byId<HTMLInputElement>('gemini-transcription'),
+    noInterruption: byId<HTMLInputElement>('gemini-no-interruption'),
+  },
+  openaiRealtime: {
+    apiKey: byId<HTMLInputElement>('oai-rt-api-key'),
+    baseUrl: byId<HTMLInputElement>('oai-rt-base-url'),
+    model: byId<HTMLInputElement>('oai-rt-model'),
+    voice: byId<HTMLSelectElement>('oai-rt-voice'),
+    protocol: byId<HTMLSelectElement>('oai-rt-protocol'),
+    authMode: byId<HTMLSelectElement>('oai-rt-auth-mode'),
+    silenceDurationMs: [byId<HTMLInputElement>('oai-rt-silence'), 250, 2000],
+    vadThreshold: [byId<HTMLInputElement>('oai-rt-threshold'), 0.1, 0.9],
+    noInterruption: byId<HTMLInputElement>('oai-rt-no-interruption'),
+  },
+  openrouterAudio: {
+    apiKey: byId<HTMLInputElement>('or-api-key'),
+    baseUrl: byId<HTMLInputElement>('or-base-url'),
+    model: byId<HTMLInputElement>('or-model'),
+    outputMode: byId<HTMLSelectElement>('or-output-mode'),
+    voice: byId<HTMLSelectElement>('or-voice'),
+    ttsModel: byId<HTMLInputElement>('or-tts-model'),
+    vadSilenceMs: [byId<HTMLInputElement>('or-vad-silence'), 250, 2000],
+    vadMaxSegmentMs: [byId<HTMLInputElement>('or-vad-max'), 2500, 15000],
+    vadMinSpeechMs: [byId<HTMLInputElement>('or-vad-min'), 150, 1500],
+    vadThreshold: [byId<HTMLInputElement>('or-vad-threshold'), 0.001, 0.08],
+  },
+  openaiPipeline: {
+    apiKey: byId<HTMLInputElement>('pipe-api-key'),
+    baseUrl: byId<HTMLInputElement>('pipe-base-url'),
+    asrBaseUrl: byId<HTMLInputElement>('pipe-asr-url'),
+    asrApiKey: byId<HTMLInputElement>('pipe-asr-key'),
+    asrModel: byId<HTMLInputElement>('pipe-asr-model'),
+    llmBaseUrl: byId<HTMLInputElement>('pipe-llm-url'),
+    llmApiKey: byId<HTMLInputElement>('pipe-llm-key'),
+    llmModel: byId<HTMLInputElement>('pipe-llm-model'),
+    ttsProvider: byId<HTMLSelectElement>('pipe-tts-provider'),
+    ttsBaseUrl: byId<HTMLInputElement>('pipe-tts-url'),
+    ttsApiKey: byId<HTMLInputElement>('pipe-tts-key'),
+    ttsModel: byId<HTMLInputElement>('pipe-tts-model'),
+    ttsVoice: byId<HTMLInputElement>('pipe-tts-voice'),
+    vadSilenceMs: [byId<HTMLInputElement>('pipe-vad-silence'), 250, 2000],
+    vadMaxSegmentMs: [byId<HTMLInputElement>('pipe-vad-max'), 2500, 15000],
+    vadMinSpeechMs: [byId<HTMLInputElement>('pipe-vad-min'), 150, 1500],
+    vadThreshold: [byId<HTMLInputElement>('pipe-vad-threshold'), 0.001, 0.08],
+  },
+  translation: {
+    sourceLanguage: byId<HTMLSelectElement>('opt-source-lang'),
+    targetLanguage: byId<HTMLSelectElement>('opt-target-lang'),
+    style: byId<HTMLSelectElement>('opt-style'),
+    glossary: byId<HTMLTextAreaElement>('opt-glossary'),
+    showOverlay: byId<HTMLInputElement>('opt-show-overlay'),
+    showOverlayTranscript: byId<HTMLInputElement>('opt-show-overlay-transcript'),
+  },
+  audio: {
+    originalVolume: [byId<HTMLInputElement>('opt-orig-vol'), 0, 1],
+    duckedOriginalVolume: [byId<HTMLInputElement>('opt-duck-vol'), 0, 0.6],
+    autoDucking: byId<HTMLInputElement>('opt-auto-ducking'),
+    dubVolume: [byId<HTMLInputElement>('opt-dub-vol'), 0, 2],
+    speechRate: [byId<HTMLInputElement>('opt-speech-rate'), 0.8, 1.5],
+    autoCatchUp: byId<HTMLInputElement>('opt-auto-catchup'),
+    captureMutedVideo: byId<HTMLInputElement>('opt-capture-muted'),
+  },
+} satisfies { [G in SettingsGroup]: Fields<AppSettings[G]> };
+type SettingsGroup = Exclude<keyof AppSettings, 'schemaVersion' | 'engine'>;
 
-// OpenRouter Multimodal inputs
-const orApiKey = byId<HTMLInputElement>('or-api-key');
-const orBaseUrl = byId<HTMLInputElement>('or-base-url');
-const orModel = byId<HTMLInputElement>('or-model');
-const orOutputMode = byId<HTMLSelectElement>('or-output-mode');
-const orVoice = byId<HTMLSelectElement>('or-voice');
-const orTtsModel = byId<HTMLInputElement>('or-tts-model');
-const orVadSilence = byId<HTMLInputElement>('or-vad-silence');
-const orVadMax = byId<HTMLInputElement>('or-vad-max');
-const orVadMin = byId<HTMLInputElement>('or-vad-min');
-const orVadThreshold = byId<HTMLInputElement>('or-vad-threshold');
+// One untyped view of the form, shared by fillForm and readForm.
+type FieldEntry = [key: string, field: Control | [Control, number, number]];
+const formEntries = Object.entries(form).map(([group, fields]): [SettingsGroup, FieldEntry[]] =>
+  [group as SettingsGroup, Object.entries(fields)]);
 
-// Pipeline inputs
-const pipeBaseUrl = byId<HTMLInputElement>('pipe-base-url');
-const pipeApiKey = byId<HTMLInputElement>('pipe-api-key');
-const pipeAsrModel = byId<HTMLInputElement>('pipe-asr-model');
-const pipeLlmModel = byId<HTMLInputElement>('pipe-llm-model');
-const pipeTtsProvider = byId<HTMLSelectElement>('pipe-tts-provider');
-const pipeTtsModel = byId<HTMLInputElement>('pipe-tts-model');
-const pipeTtsVoice = byId<HTMLInputElement>('pipe-tts-voice');
-const pipeAsrUrl = byId<HTMLInputElement>('pipe-asr-url');
-const pipeAsrKey = byId<HTMLInputElement>('pipe-asr-key');
-const pipeLlmUrl = byId<HTMLInputElement>('pipe-llm-url');
-const pipeLlmKey = byId<HTMLInputElement>('pipe-llm-key');
-const pipeTtsUrl = byId<HTMLInputElement>('pipe-tts-url');
-const pipeTtsKey = byId<HTMLInputElement>('pipe-tts-key');
-const pipeVadSilence = byId<HTMLInputElement>('pipe-vad-silence');
-const pipeVadMax = byId<HTMLInputElement>('pipe-vad-max');
-const pipeVadMin = byId<HTMLInputElement>('pipe-vad-min');
-const pipeVadThreshold = byId<HTMLInputElement>('pipe-vad-threshold');
-
-// Translation & audio inputs
-const optSourceLang = byId<HTMLSelectElement>('opt-source-lang');
-const optTargetLang = byId<HTMLSelectElement>('opt-target-lang');
-const optStyle = byId<HTMLSelectElement>('opt-style');
-const optSpeechRate = byId<HTMLInputElement>('opt-speech-rate');
-const optOrigVol = byId<HTMLInputElement>('opt-orig-vol');
-const optDuckVol = byId<HTMLInputElement>('opt-duck-vol');
-const optDubVol = byId<HTMLInputElement>('opt-dub-vol');
-const optAutoDucking = byId<HTMLInputElement>('opt-auto-ducking');
-const optCaptureMuted = byId<HTMLInputElement>('opt-capture-muted');
-const optAutoCatchup = byId<HTMLInputElement>('opt-auto-catchup');
-const optShowOverlay = byId<HTMLInputElement>('opt-show-overlay');
-const optShowOverlayTranscript = byId<HTMLInputElement>('opt-show-overlay-transcript');
-const optGlossary = byId<HTMLTextAreaElement>('opt-glossary');
+const [orVadMax] = form.openrouterAudio.vadMaxSegmentMs;
+const [orVadSilence] = form.openrouterAudio.vadSilenceMs;
 
 const saveButtons = [
   byId<HTMLButtonElement>('save-btn'),
@@ -131,39 +144,16 @@ function showToast(message: string, kind: 'success' | 'error' | 'info'): void {
 
 function populateSelectOptions(): void {
   for (const voice of GEMINI_VOICES) {
-    const opt = document.createElement('option');
-    opt.value = voice;
-    opt.textContent = voice;
-    geminiVoice.appendChild(opt);
-
-    const optOr = document.createElement('option');
-    optOr.value = voice;
-    optOr.textContent = `${voice}（Gemini）`;
-    orVoice.appendChild(optOr);
+    addOption(form.geminiLive.voice, voice);
+    addOption(form.openrouterAudio.voice, voice, `${voice}（Gemini）`);
   }
   for (const voice of OPENAI_VOICES) {
-    const opt = document.createElement('option');
-    opt.value = voice;
-    opt.textContent = voice;
-    oaiRtVoice.appendChild(opt);
-
-    const optOr = document.createElement('option');
-    optOr.value = voice;
-    optOr.textContent = `${voice}（OpenAI）`;
-    orVoice.appendChild(optOr);
+    addOption(form.openaiRealtime.voice, voice);
+    addOption(form.openrouterAudio.voice, voice, `${voice}（OpenAI）`);
   }
-  for (const lang of SOURCE_LANGUAGES) {
-    const opt = document.createElement('option');
-    opt.value = lang.code;
-    opt.textContent = lang.label;
-    optSourceLang.appendChild(opt);
-  }
-  for (const lang of TARGET_LANGUAGES) {
-    const opt = document.createElement('option');
-    opt.value = lang.code;
-    opt.textContent = lang.label;
-    optTargetLang.appendChild(opt);
-  }
+  const { sourceLanguage, targetLanguage } = form.translation;
+  for (const { code, label } of SOURCE_LANGUAGES) addOption(sourceLanguage, code, label);
+  for (const { code, label } of TARGET_LANGUAGES) addOption(targetLanguage, code, label);
 }
 
 function selectEngineView(engine: EngineId): void {
@@ -185,149 +175,37 @@ function getSelectedEngine(): EngineId {
   return (checked?.value as EngineId) || 'gemini-live';
 }
 
-function fillForm(s: AppSettings): void {
-  selectEngineView(s.engine);
-
-  geminiApiKey.value = s.geminiLive.apiKey;
-  geminiBaseUrl.value = s.geminiLive.baseUrl;
-  geminiModel.value = s.geminiLive.model;
-  geminiVoice.value = s.geminiLive.voice;
-  geminiTranscription.checked = s.geminiLive.enableTranscription;
-  geminiNoInterruption.checked = s.geminiLive.noInterruption;
-
-  oaiRtApiKey.value = s.openaiRealtime.apiKey;
-  oaiRtBaseUrl.value = s.openaiRealtime.baseUrl;
-  oaiRtModel.value = s.openaiRealtime.model;
-  oaiRtVoice.value = s.openaiRealtime.voice;
-  oaiRtProtocol.value = s.openaiRealtime.protocol;
-  oaiRtAuthMode.value = s.openaiRealtime.authMode;
-  oaiRtSilence.value = String(s.openaiRealtime.silenceDurationMs);
-  oaiRtThreshold.value = String(s.openaiRealtime.vadThreshold);
-  oaiRtNoInterruption.checked = s.openaiRealtime.noInterruption;
-
-  orApiKey.value = s.openrouterAudio.apiKey;
-  orBaseUrl.value = s.openrouterAudio.baseUrl;
-  orModel.value = s.openrouterAudio.model;
-  orOutputMode.value = s.openrouterAudio.outputMode;
-  orVoice.value = s.openrouterAudio.voice;
-  orTtsModel.value = s.openrouterAudio.ttsModel;
-  orVadSilence.value = String(s.openrouterAudio.vadSilenceMs);
-  orVadMax.value = String(s.openrouterAudio.vadMaxSegmentMs);
-  orVadMin.value = String(s.openrouterAudio.vadMinSpeechMs);
-  orVadThreshold.value = String(s.openrouterAudio.vadThreshold);
+function fillForm(settings: AppSettings): void {
+  selectEngineView(settings.engine);
+  for (const [group, fields] of formEntries) {
+    const values = settings[group] as unknown as Record<string, unknown>;
+    for (const [key, field] of fields) {
+      const control = Array.isArray(field) ? field[0] : field;
+      const value = values[key];
+      if (typeof value === 'boolean') (control as HTMLInputElement).checked = value;
+      else control.value = String(value);
+    }
+  }
   updateTimingSummary();
-
-  pipeBaseUrl.value = s.openaiPipeline.baseUrl;
-  pipeApiKey.value = s.openaiPipeline.apiKey;
-  pipeAsrModel.value = s.openaiPipeline.asrModel;
-  pipeLlmModel.value = s.openaiPipeline.llmModel;
-  pipeTtsProvider.value = s.openaiPipeline.ttsProvider;
-  pipeTtsModel.value = s.openaiPipeline.ttsModel;
-  pipeTtsVoice.value = s.openaiPipeline.ttsVoice;
-  pipeAsrUrl.value = s.openaiPipeline.asrBaseUrl;
-  pipeAsrKey.value = s.openaiPipeline.asrApiKey;
-  pipeLlmUrl.value = s.openaiPipeline.llmBaseUrl;
-  pipeLlmKey.value = s.openaiPipeline.llmApiKey;
-  pipeTtsUrl.value = s.openaiPipeline.ttsBaseUrl;
-  pipeTtsKey.value = s.openaiPipeline.ttsApiKey;
-  pipeVadSilence.value = String(s.openaiPipeline.vadSilenceMs);
-  pipeVadMax.value = String(s.openaiPipeline.vadMaxSegmentMs);
-  pipeVadMin.value = String(s.openaiPipeline.vadMinSpeechMs);
-  pipeVadThreshold.value = String(s.openaiPipeline.vadThreshold);
-
-  optSourceLang.value = s.translation.sourceLanguage;
-  optTargetLang.value = s.translation.targetLanguage;
-  optStyle.value = s.translation.style;
-  optGlossary.value = s.translation.glossary;
-  optShowOverlay.checked = s.translation.showOverlay;
-  optShowOverlayTranscript.checked = s.translation.showOverlayTranscript;
-
-  optSpeechRate.value = String(s.audio.speechRate);
-  optOrigVol.value = String(s.audio.originalVolume);
-  optDuckVol.value = String(s.audio.duckedOriginalVolume);
-  optDubVol.value = String(s.audio.dubVolume);
-  optAutoDucking.checked = s.audio.autoDucking;
-  optCaptureMuted.checked = s.audio.captureMutedVideo;
-  optAutoCatchup.checked = s.audio.autoCatchUp;
   refreshDestinations(true);
 }
 
 function readForm(): AppSettings {
   refreshDestinations();
-  return {
-    schemaVersion: DEFAULT_SETTINGS.schemaVersion,
-    engine: getSelectedEngine(),
-    geminiLive: {
-      apiKey: geminiApiKey.value.trim(),
-      baseUrl: geminiBaseUrl.value.trim() || DEFAULT_SETTINGS.geminiLive.baseUrl,
-      model: geminiModel.value.trim() || DEFAULT_SETTINGS.geminiLive.model,
-      voice: geminiVoice.value || 'Kore',
-      enableTranscription: geminiTranscription.checked,
-      noInterruption: geminiNoInterruption.checked,
-    },
-    openaiRealtime: {
-      apiKey: oaiRtApiKey.value.trim(),
-      baseUrl: oaiRtBaseUrl.value.trim() || DEFAULT_SETTINGS.openaiRealtime.baseUrl,
-      model: oaiRtModel.value.trim() || DEFAULT_SETTINGS.openaiRealtime.model,
-      protocol: oaiRtProtocol.value === 'beta' ? 'beta' : 'ga',
-      authMode: oaiRtAuthMode.value === 'direct' ? 'direct' : 'ephemeral',
-      voice: oaiRtVoice.value || 'coral',
-      silenceDurationMs: clampNum(oaiRtSilence.value, 250, 2000, 550),
-      vadThreshold: clampNum(oaiRtThreshold.value, 0.1, 0.9, 0.5),
-      noInterruption: oaiRtNoInterruption.checked,
-    },
-    openrouterAudio: {
-      apiKey: orApiKey.value.trim(),
-      baseUrl: orBaseUrl.value.trim() || DEFAULT_SETTINGS.openrouterAudio.baseUrl,
-      model: orModel.value.trim() || DEFAULT_SETTINGS.openrouterAudio.model,
-      outputMode: (orOutputMode.value as OpenRouterOutputMode) || 'native-audio',
-      voice: orVoice.value || DEFAULT_SETTINGS.openrouterAudio.voice,
-      ttsModel: orTtsModel.value.trim() || DEFAULT_SETTINGS.openrouterAudio.ttsModel,
-      vadSilenceMs: clampNum(orVadSilence.value, 250, 2000, DEFAULT_SETTINGS.openrouterAudio.vadSilenceMs),
-      vadMaxSegmentMs: clampNum(orVadMax.value, 2500, 15000, DEFAULT_SETTINGS.openrouterAudio.vadMaxSegmentMs),
-      vadMinSpeechMs: clampNum(orVadMin.value, 150, 1500, 350),
-      vadThreshold: clampNum(orVadThreshold.value, 0.001, 0.08, 0.0035),
-    },
-    openaiPipeline: {
-      apiKey: pipeApiKey.value.trim(),
-      baseUrl: pipeBaseUrl.value.trim() || DEFAULT_SETTINGS.openaiPipeline.baseUrl,
-      asrBaseUrl: pipeAsrUrl.value.trim(),
-      asrApiKey: pipeAsrKey.value.trim(),
-      asrModel: pipeAsrModel.value.trim() || DEFAULT_SETTINGS.openaiPipeline.asrModel,
-      llmBaseUrl: pipeLlmUrl.value.trim(),
-      llmApiKey: pipeLlmKey.value.trim(),
-      llmModel: pipeLlmModel.value.trim() || DEFAULT_SETTINGS.openaiPipeline.llmModel,
-      ttsProvider:
-        pipeTtsProvider.value === 'browser-speech'
-          ? 'browser-speech'
-          : 'openai-api',
-      ttsBaseUrl: pipeTtsUrl.value.trim(),
-      ttsApiKey: pipeTtsKey.value.trim(),
-      ttsModel: pipeTtsModel.value.trim(),
-      ttsVoice: pipeTtsVoice.value.trim() || 'coral',
-      vadSilenceMs: clampNum(pipeVadSilence.value, 250, 2000, 600),
-      vadMaxSegmentMs: clampNum(pipeVadMax.value, 2500, 15000, 6000),
-      vadMinSpeechMs: clampNum(pipeVadMin.value, 150, 1500, 350),
-      vadThreshold: clampNum(pipeVadThreshold.value, 0.001, 0.08, 0.0035),
-    },
-    audio: {
-      originalVolume: clampNum(optOrigVol.value, 0, 1, 0.75),
-      duckedOriginalVolume: clampNum(optDuckVol.value, 0, 0.6, 0.12),
-      autoDucking: optAutoDucking.checked,
-      dubVolume: clampNum(optDubVol.value, 0, 2, 1.15),
-      speechRate: clampNum(optSpeechRate.value, 0.8, 1.5, 1.08),
-      autoCatchUp: optAutoCatchup.checked,
-      captureMutedVideo: optCaptureMuted.checked,
-    },
-    translation: {
-      sourceLanguage: optSourceLang.value || 'auto',
-      targetLanguage: optTargetLang.value || 'zh-CN',
-      style: (optStyle.value as TranslationStyle) || 'concise',
-      glossary: optGlossary.value,
-      showOverlay: optShowOverlay.checked,
-      showOverlayTranscript: optShowOverlayTranscript.checked,
-    },
-  };
+  const settings = structuredClone(DEFAULT_SETTINGS);
+  settings.engine = getSelectedEngine();
+  for (const [group, fields] of formEntries) {
+    const values = settings[group] as unknown as Record<string, unknown>;
+    for (const [key, field] of fields) {
+      const fallback = values[key];
+      values[key] = Array.isArray(field)
+        ? clampNum(field[0].value, field[1], field[2], fallback as number)
+        : typeof fallback === 'boolean' ? (field as HTMLInputElement).checked
+          : field.value.trim() || fallback;
+    }
+  }
+  settings.translation.glossary = form.translation.glossary.value;
+  return settings;
 }
 
 function clampNum(raw: string, min: number, max: number, fallback: number): number {
@@ -363,18 +241,15 @@ orVadMax.addEventListener('input', updateTimingSummary);
 orVadSilence.addEventListener('input', updateTimingSummary);
 
 // Track the effective destination of each form field, including pipeline fallbacks.
+const pipe = form.openaiPipeline;
+const pipelineBase = () => pipe.baseUrl.value.trim() || DEFAULT_SETTINGS.openaiPipeline.baseUrl;
 const bindings: Array<[HTMLInputElement, HTMLInputElement, () => string]> = [
-  [geminiApiKey, geminiBaseUrl, () => DEFAULT_SETTINGS.geminiLive.baseUrl],
-  [oaiRtApiKey, oaiRtBaseUrl, () => DEFAULT_SETTINGS.openaiRealtime.baseUrl],
-  [orApiKey, orBaseUrl, () => DEFAULT_SETTINGS.openrouterAudio.baseUrl],
-  [pipeApiKey, pipeBaseUrl, () => DEFAULT_SETTINGS.openaiPipeline.baseUrl],
-  [pipeAsrKey, pipeAsrUrl, pipelineBase],
-  [pipeLlmKey, pipeLlmUrl, pipelineBase],
-  [pipeTtsKey, pipeTtsUrl, pipelineBase],
+  ...Object.values(ENGINE_SETTINGS).map((group): [HTMLInputElement, HTMLInputElement, () => string] =>
+    [form[group].apiKey, form[group].baseUrl, () => DEFAULT_SETTINGS[group].baseUrl]),
+  [pipe.asrApiKey, pipe.asrBaseUrl, pipelineBase],
+  [pipe.llmApiKey, pipe.llmBaseUrl, pipelineBase],
+  [pipe.ttsApiKey, pipe.ttsBaseUrl, pipelineBase],
 ];
-function pipelineBase(): string {
-  return pipeBaseUrl.value.trim() || DEFAULT_SETTINGS.openaiPipeline.baseUrl;
-}
 const destinations = new Map<HTMLInputElement, string>();
 function refreshDestinations(reset = false): void {
   let cleared = false;
@@ -390,80 +265,72 @@ function refreshDestinations(reset = false): void {
 }
 for (const [, url] of bindings) url.addEventListener('change', () => refreshDestinations());
 
-function applyPipelinePreset(preset: string): void {
-  if (preset === 'openai') {
-    pipeBaseUrl.value = 'https://api.openai.com/v1';
-    pipeAsrUrl.value = '';
-    pipeLlmUrl.value = '';
-    pipeTtsUrl.value = '';
-    pipeAsrModel.value = 'gpt-transcribe';
-    pipeLlmModel.value = 'gpt-6-luna';
-    pipeTtsProvider.value = 'browser-speech';
-    pipeTtsModel.value = '';
-    showToast(
-      '已填入 OpenAI 识别与翻译 + 浏览器朗读预设（OpenAI 的语音合成接口将于 2027-01-06 停用），请填写 API Key 后保存。',
-      'info'
-    );
-  } else if (preset === 'groq-deepseek') {
-    pipeBaseUrl.value = 'https://api.deepseek.com/v1';
-    pipeAsrUrl.value = 'https://api.groq.com/openai/v1';
-    pipeAsrModel.value = 'whisper-large-v3-turbo';
-    pipeLlmUrl.value = 'https://api.deepseek.com/v1';
-    pipeTtsUrl.value = '';
-    pipeLlmModel.value = 'deepseek-flash';
-    pipeTtsProvider.value = 'browser-speech';
-    showToast(
-      '已填入 Groq Whisper + DeepSeek + 免费浏览器语音预设，请展开「高级」填入 Groq ASR Key 及默认 DeepSeek Key。',
-      'info'
-    );
-  } else if (preset === 'siliconflow') {
-    pipeBaseUrl.value = 'https://api.siliconflow.cn/v1';
-    pipeAsrUrl.value = '';
-    pipeLlmUrl.value = '';
-    pipeTtsUrl.value = '';
-    pipeAsrModel.value = 'FunAudioLLM/SenseVoiceSmall';
-    pipeLlmModel.value = 'Qwen/Qwen2.5-7B-Instruct';
-    pipeTtsProvider.value = 'openai-api';
-    pipeTtsModel.value = 'FunAudioLLM/CosyVoice2-0.5B';
-    pipeTtsVoice.value = 'FunAudioLLM/CosyVoice2-0.5B:alex';
-    showToast('已填入硅基流动预设，仅需填写一个 SiliconFlow API Key 即可运行。', 'info');
-  }
-  refreshDestinations();
+interface Preset {
+  message: string;
+  values: Record<string, string>;
 }
 
-for (const radio of engineRadios) {
-  radio.addEventListener('change', () => {
-    selectEngineView(getSelectedEngine());
-  });
-}
+const PIPELINE_PRESETS: Record<string, Preset> = {
+  openai: {
+    message: '已填入 OpenAI 识别与翻译 + 浏览器朗读预设（OpenAI 的语音合成接口将于 2027-01-06 停用），请填写 API Key 后保存。',
+    values: {
+      baseUrl: 'https://api.openai.com/v1', asrBaseUrl: '', llmBaseUrl: '', ttsBaseUrl: '',
+      asrModel: 'gpt-transcribe', llmModel: 'gpt-6-luna',
+      ttsProvider: 'browser-speech', ttsModel: '',
+    },
+  },
+  'groq-deepseek': {
+    message: '已填入 Groq Whisper + DeepSeek + 免费浏览器语音预设，请展开「高级」填入 Groq ASR Key 及默认 DeepSeek Key。',
+    values: {
+      baseUrl: 'https://api.deepseek.com/v1', asrBaseUrl: 'https://api.groq.com/openai/v1',
+      llmBaseUrl: 'https://api.deepseek.com/v1', ttsBaseUrl: '',
+      asrModel: 'whisper-large-v3-turbo', llmModel: 'deepseek-flash',
+      ttsProvider: 'browser-speech',
+    },
+  },
+  siliconflow: {
+    message: '已填入硅基流动预设，仅需填写一个 SiliconFlow API Key 即可运行。',
+    values: {
+      baseUrl: 'https://api.siliconflow.cn/v1', asrBaseUrl: '', llmBaseUrl: '', ttsBaseUrl: '',
+      asrModel: 'FunAudioLLM/SenseVoiceSmall', llmModel: 'Qwen/Qwen2.5-7B-Instruct',
+      ttsProvider: 'openai-api', ttsModel: 'FunAudioLLM/CosyVoice2-0.5B',
+      ttsVoice: 'FunAudioLLM/CosyVoice2-0.5B:alex',
+    },
+  },
+};
 
-function applyOpenRouterPreset(preset: string): void {
-  orBaseUrl.value = 'https://openrouter.ai/api/v1';
-  const defaults = DEFAULT_SETTINGS.openrouterAudio;
-  orModel.value = defaults.model;
-  if (preset === 'gemini-tts') {
-    orOutputMode.value = 'text-api-tts';
-    orTtsModel.value = defaults.ttsModel;
-    orVoice.value = defaults.voice;
-    showToast('已填入 Gemini 翻译 + Gemini 语音合成预设，填入 OpenRouter API Key 即可使用。', 'info');
-  } else if (preset === 'gemini-browser') {
-    orOutputMode.value = 'text-browser-tts';
-    showToast('已填入 Gemini 翻译 + 免费浏览器语音预设，填入 OpenRouter API Key 即可使用。', 'info');
-  }
+const { baseUrl, model, ttsModel, voice } = DEFAULT_SETTINGS.openrouterAudio;
+const OPENROUTER_PRESETS: Record<string, Preset> = {
+  'gemini-tts': {
+    message: '已填入 Gemini 翻译 + Gemini 语音合成预设，填入 OpenRouter API Key 即可使用。',
+    values: { baseUrl, model, outputMode: 'text-api-tts', ttsModel, voice },
+  },
+  'gemini-browser': {
+    message: '已填入 Gemini 翻译 + 免费浏览器语音预设，填入 OpenRouter API Key 即可使用。',
+    values: { baseUrl, model, outputMode: 'text-browser-tts' },
+  },
+};
+
+function applyPreset(fields: object, preset: Preset | undefined): void {
+  if (!preset) return;
+  const controls = fields as Record<string, Control>;
+  for (const [key, value] of Object.entries(preset.values)) controls[key]!.value = value;
+  showToast(preset.message, 'info');
   refreshDestinations();
 }
 
 document.querySelectorAll<HTMLButtonElement>('.chip[data-or-preset]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    if (btn.dataset.orPreset) applyOpenRouterPreset(btn.dataset.orPreset);
-  });
+  btn.addEventListener('click', () =>
+    applyPreset(form.openrouterAudio, OPENROUTER_PRESETS[btn.dataset.orPreset ?? '']));
+});
+document.querySelectorAll<HTMLButtonElement>('.chip[data-preset]').forEach((btn) => {
+  btn.addEventListener('click', () =>
+    applyPreset(form.openaiPipeline, PIPELINE_PRESETS[btn.dataset.preset ?? '']));
 });
 
-document.querySelectorAll<HTMLButtonElement>('.chip[data-preset]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    if (btn.dataset.preset) applyPipelinePreset(btn.dataset.preset);
-  });
-});
+for (const radio of engineRadios) {
+  radio.addEventListener('change', () => selectEngineView(getSelectedEngine()));
+}
 
 async function handleSave(): Promise<void> {
   const settings = readForm();
@@ -493,7 +360,7 @@ async function handleTest(): Promise<void> {
       result.ok ? 'success' : 'error'
     );
   } catch (err) {
-    showToast(err instanceof Error ? err.message : String(err), 'error');
+    showToast(errorMessage(err), 'error');
   } finally {
     for (const btn of testButtons) btn.disabled = false;
   }
@@ -517,8 +384,7 @@ resetBtn.addEventListener('click', async () => {
 
 async function init(): Promise<void> {
   populateSelectOptions();
-  const settings = await loadSettings();
-  fillForm(settings);
+  fillForm(await loadSettings());
 }
 
 void init();

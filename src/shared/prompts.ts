@@ -4,18 +4,13 @@ import {
   type TranslationConfig,
 } from './types';
 
-export function getSourceLanguageName(code: string): string {
-  return (
-    SOURCE_LANGUAGES.find((item) => item.code === code)?.englishName ??
-    code
-  );
+function sourceLanguageName(code: string, auto: string): string {
+  if (code === 'auto') return auto;
+  return SOURCE_LANGUAGES.find((item) => item.code === code)?.englishName ?? code;
 }
 
 export function getTargetLanguageName(code: string): string {
-  return (
-    TARGET_LANGUAGES.find((item) => item.code === code)?.englishName ??
-    code
-  );
+  return TARGET_LANGUAGES.find((item) => item.code === code)?.englishName ?? code;
 }
 
 export function getWhisperLanguageCode(code: string): string | undefined {
@@ -35,19 +30,22 @@ function getStyleGuidance(style: TranslationConfig['style']): string {
   }
 }
 
+function withGlossary(lines: string[], config: TranslationConfig, note = ''): string {
+  const glossary = config.glossary.trim();
+  if (glossary) lines.push(``, `DOMAIN CONTEXT / GLOSSARY${note}:`, glossary);
+  return lines.join('\n');
+}
+
 /**
  * System prompt for end-to-end Speech-to-Speech models (Gemini Live / OpenAI Realtime).
  */
 export function buildSimultaneousInterpreterPrompt(
   config: TranslationConfig
 ): string {
-  const src =
-    config.sourceLanguage === 'auto'
-      ? 'any spoken language you hear'
-      : getSourceLanguageName(config.sourceLanguage);
+  const src = sourceLanguageName(config.sourceLanguage, 'any spoken language you hear');
   const dst = getTargetLanguageName(config.targetLanguage);
 
-  const lines = [
+  return withGlossary([
     `You are a professional real-time simultaneous voice interpreter (同声传译员).`,
     `Your ONLY task is to listen to the incoming video audio stream and immediately speak the translation from ${src} into ${dst}.`,
     ``,
@@ -58,14 +56,7 @@ export function buildSimultaneousInterpreterPrompt(
     `4. ${getStyleGuidance(config.style)}`,
     `5. If the incoming audio is already in ${dst}, remain silent unless translating non-${dst} segments.`,
     `6. If the audio contains only silence, background music, laughter, applause, or unintelligible noise, stay completely silent and do not hallucinate speech.`,
-  ];
-
-  const glossary = config.glossary.trim();
-  if (glossary) {
-    lines.push(``, `DOMAIN CONTEXT / GLOSSARY (respect these terms):`, glossary);
-  }
-
-  return lines.join('\n');
+  ], config, ' (respect these terms)');
 }
 
 /**
@@ -74,15 +65,12 @@ export function buildSimultaneousInterpreterPrompt(
  */
 export function buildLiveTranslatePrompt(config: TranslationConfig): string {
   const dst = getTargetLanguageName(config.targetLanguage);
-  const from = config.sourceLanguage === 'auto'
-    ? '' : ` from ${getSourceLanguageName(config.sourceLanguage)}`;
-  const lines = [
+  const src = sourceLanguageName(config.sourceLanguage, '');
+  const from = src && ` from ${src}`;
+  return withGlossary([
     `You are translating the soundtrack of a video${from} into ${dst} for live dubbing.`,
     getStyleGuidance(config.style),
-  ];
-  const glossary = config.glossary.trim();
-  if (glossary) lines.push(``, `DOMAIN CONTEXT / GLOSSARY (respect these terms):`, glossary);
-  return lines.join('\n');
+  ], config, ' (respect these terms)');
 }
 
 /**
@@ -91,13 +79,10 @@ export function buildLiveTranslatePrompt(config: TranslationConfig): string {
 export function buildPipelineTranslationPrompt(
   config: TranslationConfig
 ): string {
-  const src =
-    config.sourceLanguage === 'auto'
-      ? 'the detected source language'
-      : getSourceLanguageName(config.sourceLanguage);
+  const src = sourceLanguageName(config.sourceLanguage, 'the detected source language');
   const dst = getTargetLanguageName(config.targetLanguage);
 
-  const lines = [
+  return withGlossary([
     `You are a real-time video dubbing translator translating speech transcripts from ${src} into spoken ${dst}.`,
     `Rules:`,
     `- Output ONLY the translated spoken text in ${dst} ready to be read aloud by TTS.`,
@@ -105,12 +90,5 @@ export function buildPipelineTranslationPrompt(
     `- ${getStyleGuidance(config.style)}`,
     `- Keep continuity with any recent context turns provided, without repeating already-translated text.`,
     `- If the input is just filler noise, music symbols, or empty, output an empty string.`,
-  ];
-
-  const glossary = config.glossary.trim();
-  if (glossary) {
-    lines.push(``, `DOMAIN CONTEXT / GLOSSARY:`, glossary);
-  }
-
-  return lines.join('\n');
+  ], config);
 }

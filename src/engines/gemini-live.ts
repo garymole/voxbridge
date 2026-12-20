@@ -1,9 +1,10 @@
 import { base64ToInt16, int16ToBase64 } from '../audio/pcm';
 import { buildLiveTranslatePrompt, buildSimultaneousInterpreterPrompt } from '../shared/prompts';
+import { webSocketBase } from '../shared/endpoints';
 import type { GeminiLiveConfig, TranslationConfig } from '../shared/types';
-import type { TranslationEngine, TranslationEngineCallbacks } from './types';
+import { LiveSocketEngine, type Settle } from './live-socket';
+import type { TranslationEngineCallbacks } from './types';
 
-const MAX_RECONNECT_ATTEMPTS = 5;
 const TRANSLATE_IDLE_MS = 1500;
 const MAX_SOURCE_DRAFT = 400;
 const SENTENCE_END = /[.!?…。！？]["'”’」』）)]*\s*$/;
@@ -22,11 +23,7 @@ export function buildGeminiLiveWebSocketUrl(
   baseUrl: string,
   apiKey: string
 ): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, '');
-  const wsBase = trimmed
-    .replace(/^https:\/\//i, 'wss://')
-    .replace(/^http:\/\//i, 'ws://');
-
+  const wsBase = webSocketBase(baseUrl);
   const keyParam = `key=${encodeURIComponent(apiKey.trim())}`;
 
   if (wsBase.includes('BidiGenerateContent')) {
@@ -92,11 +89,8 @@ export function buildGeminiSetupPayload(
 }
 
 function parseSampleRateFromMime(mimeType?: string): number {
-  if (!mimeType) return 24000;
-  const match = /rate=(\d+)/i.exec(mimeType);
-  if (!match?.[1]) return 24000;
-  const parsed = Number(match[1]);
-  return Number.isFinite(parsed) && parsed >= 8000 ? parsed : 24000;
+  const rate = Number(/rate=(\d+)/i.exec(mimeType ?? '')?.[1]);
+  return rate >= 8000 ? rate : 24000;
 }
 
 interface GeminiServerMessage {
@@ -123,15 +117,9 @@ interface GeminiServerMessage {
  * End-to-end ultra-low-latency Speech-to-Speech engine using Google Gemini Live API.
  * Input: 16kHz PCM16 mono -> Output: 24kHz PCM16 mono + optional live transcriptions.
  */
-export class GeminiLiveEngine implements TranslationEngine {
+export class GeminiLiveEngine extends LiveSocketEngine {
   readonly captureSampleRate = 16000;
-  readonly chunkMs = 100;
 
-  private ws: WebSocket | null = null;
-  private setupReady = false;
-  private stopped = false;
-  private reconnectAttempts = 0;
-  private reconnectTimer: number | null = null;
   private readonly translateModel: boolean;
   private lastVoiceInputAt = -Infinity;
   private lastAudioOutAt = -Infinity;
@@ -144,26 +132,20 @@ export class GeminiLiveEngine implements TranslationEngine {
   constructor(
     private readonly config: GeminiLiveConfig,
     private readonly translation: TranslationConfig,
-    private readonly callbacks: TranslationEngineCallbacks
+    callbacks: TranslationEngineCallbacks
   ) {
+    super(callbacks, {
+      label: 'Gemini Live',
+      timeout: '连接 Gemini Live API 超时（请检查网络/代理或 API Key）',
+      unreachable: 'Gemini Live WebSocket 连接失败，请检查网络代理、Base URL 与 API Key',
+      handshakeFailed: 'Gemini Live 握手失败',
+      dropped: '连接中断',
+    });
     this.translateModel = isTranslateModel(config.model);
   }
 
-  async start(): Promise<void> {
-    this.stopped = false;
-    this.reconnectAttempts = 0;
-    await this.connect();
-  }
-
   pushAudio(pcm: Int16Array, rms: number): void {
-    if (
-      this.stopped ||
-      !this.setupReady ||
-      !this.ws ||
-      this.ws.readyState !== WebSocket.OPEN
-    ) {
-      return;
-    }
+    if (!this.isOpen) return;
 
     if (rms >= 0.012) {
       const now = performance.now();
@@ -177,159 +159,55 @@ export class GeminiLiveEngine implements TranslationEngine {
       this.lastVoiceInputAt = now;
     }
 
-    const base64 = int16ToBase64(pcm);
-    const frame = {
+    this.send({
       realtimeInput: {
-        audio: {
-          mimeType: 'audio/pcm;rate=16000',
-          data: base64,
-        },
+        audio: { mimeType: 'audio/pcm;rate=16000', data: int16ToBase64(pcm) },
       },
-    };
-
-    try {
-      this.ws.send(JSON.stringify(frame));
-    } catch (err) {
-      console.warn('[VoxBridge][GeminiLive] Failed to send audio chunk:', err);
-    }
-  }
-
-  async stop(): Promise<void> {
-    this.stopped = true;
-    this.setupReady = false;
-    this.resetDraft();
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.ws) {
-      try {
-        this.ws.onclose = null;
-        this.ws.onerror = null;
-        this.ws.onmessage = null;
-        this.ws.close(1000, 'Session stopped by user');
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
-  }
-
-  private async connect(): Promise<void> {
-    if (this.stopped) return;
-    this.setupReady = false;
-    this.callbacks.onPhaseChange(
-      this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting',
-      null
-    );
-
-    const url = buildGeminiLiveWebSocketUrl(
-      this.config.baseUrl,
-      this.config.apiKey
-    );
-
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const ws = new WebSocket(url);
-      this.ws = ws;
-
-      const connectTimeout = window.setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try {
-            ws.close();
-          } catch {
-            // ignore
-          }
-          reject(new Error('连接 Gemini Live API 超时（请检查网络/代理或 API Key）'));
-        }
-      }, 15000);
-
-      ws.onopen = () => {
-        const setupPayload = buildGeminiSetupPayload(
-          this.config,
-          this.translation
-        );
-        ws.send(JSON.stringify(setupPayload));
-      };
-
-      ws.onmessage = async (event: MessageEvent) => {
-        if (this.stopped) return;
-        const msg = await this.decodeMessage(event.data);
-        if (!msg) return;
-
-        if (msg.setupComplete) {
-          this.setupReady = true;
-          this.reconnectAttempts = 0;
-          this.callbacks.onPhaseChange('running', null);
-          if (!settled) {
-            settled = true;
-            clearTimeout(connectTimeout);
-            resolve();
-          }
-          return;
-        }
-
-        if (msg.goAway) {
-          // Server is cycling the connection; proactively reconnect cleanly.
-          console.info('[VoxBridge][GeminiLive] Received goAway, cycling connection');
-          this.scheduleReconnect('会话即将刷新，正在无缝重连...');
-          return;
-        }
-
-        this.handleServerContent(msg);
-      };
-
-      ws.onerror = () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(connectTimeout);
-          reject(new Error('Gemini Live WebSocket 连接失败，请检查网络代理、Base URL 与 API Key'));
-        }
-      };
-
-      ws.onclose = (ev: CloseEvent) => {
-        clearTimeout(connectTimeout);
-        this.setupReady = false;
-        if (this.stopped) return;
-
-        const reason = ev.reason
-          ? `${ev.code}: ${ev.reason}`
-          : `连接关闭 (code ${ev.code})`;
-
-        if (!settled) {
-          settled = true;
-          reject(new Error(`Gemini Live 握手失败（${reason}）`));
-          return;
-        }
-
-        // Non-retryable policy/argument errors
-        // 1008 also covers sessions closed for inactivity, which can simply reconnect.
-        if (ev.code === 1007 || (ev.code === 1008 && !/inactivity/i.test(ev.reason))) {
-          this.callbacks.onPhaseChange(
-            'error',
-            `Gemini Live 拒绝连接（${reason}），请检查模型名或 API Key 权限`
-          );
-          return;
-        }
-
-        this.scheduleReconnect(reason);
-      };
     });
+  }
+
+  override async stop(): Promise<void> {
+    this.resetDraft();
+    await super.stop();
+  }
+
+  protected async endpoint(): Promise<[string]> {
+    return [buildGeminiLiveWebSocketUrl(this.config.baseUrl, this.config.apiKey)];
+  }
+
+  protected setupMessage(): object {
+    return buildGeminiSetupPayload(this.config, this.translation);
+  }
+
+  protected override isRejection({ code, reason }: CloseEvent): boolean {
+    // 1008 also covers sessions closed for inactivity, which can simply reconnect.
+    return code === 1007 || (code === 1008 && !/inactivity/i.test(reason));
+  }
+
+  protected async receive(data: unknown, settle: Settle): Promise<void> {
+    const msg = await this.decodeMessage(data);
+    if (!msg) return;
+    if (msg.setupComplete) {
+      this.markReady(settle);
+    } else if (msg.goAway) {
+      // Server is cycling the connection; proactively reconnect cleanly.
+      console.info('[VoxBridge][GeminiLive] Received goAway, cycling connection');
+      this.scheduleReconnect('会话即将刷新，正在无缝重连...');
+    } else {
+      this.handleServerContent(msg);
+    }
+  }
+
+  protected override scheduleReconnect(reason: string): void {
+    if (this.hasOutput || this.sourceChars) this.finishDraft();
+    super.scheduleReconnect(reason);
   }
 
   private async decodeMessage(data: unknown): Promise<GeminiServerMessage | null> {
     try {
-      let text: string;
-      if (typeof data === 'string') {
-        text = data;
-      } else if (data instanceof Blob) {
-        text = await data.text();
-      } else if (data instanceof ArrayBuffer) {
-        text = new TextDecoder().decode(data);
-      } else {
-        return null;
-      }
+      const text = data instanceof Blob ? await data.text()
+        : data instanceof ArrayBuffer ? new TextDecoder().decode(data)
+          : String(data);
       return JSON.parse(text) as GeminiServerMessage;
     } catch (err) {
       console.warn('[VoxBridge][GeminiLive] Could not parse message:', err);
@@ -359,27 +237,19 @@ export class GeminiLiveEngine implements TranslationEngine {
       this.touchDraft();
     }
 
-    const parts = content.modelTurn?.parts;
-    if (parts) {
-      for (const part of parts) {
-        const inline = part.inlineData;
-        if (inline?.data && inline.mimeType?.toLowerCase().startsWith('audio/pcm')) {
-          if (this.awaitingFirstAudioForTurn) {
-            const latency = Math.round(performance.now() - this.replyTimerStart);
-            if (latency > 0 && latency < 30000) {
-              this.callbacks.onLatency(latency);
-            }
-            this.awaitingFirstAudioForTurn = false;
-          }
-          const rate = parseSampleRateFromMime(inline.mimeType);
-          const pcm = base64ToInt16(inline.data);
-          this.callbacks.onPcmAudioOut(pcm, rate);
-          this.lastAudioOutAt = performance.now();
-          if (!this.config.enableTranscription) {
-            this.hasOutput = true;
-            this.touchDraft();
-          }
-        }
+    for (const { inlineData } of content.modelTurn?.parts ?? []) {
+      if (!inlineData?.data || !inlineData.mimeType?.toLowerCase().startsWith('audio/pcm')) continue;
+      if (this.awaitingFirstAudioForTurn) {
+        this.reportReplyLatency(this.replyTimerStart);
+        this.awaitingFirstAudioForTurn = false;
+      }
+      this.callbacks.onPcmAudioOut(
+        base64ToInt16(inlineData.data), parseSampleRateFromMime(inlineData.mimeType)
+      );
+      this.lastAudioOutAt = performance.now();
+      if (!this.config.enableTranscription) {
+        this.hasOutput = true;
+        this.touchDraft();
       }
     }
 
@@ -414,43 +284,5 @@ export class GeminiLiveEngine implements TranslationEngine {
     this.callbacks.onTranscriptUpdate({ role: 'source', delta: '', isFinal: true });
     this.callbacks.onTranscriptUpdate({ role: 'translated', delta: '', isFinal: true });
     if (completed) this.callbacks.onSegmentCompleted();
-  }
-
-  private scheduleReconnect(reason: string): void {
-    if (this.stopped) return;
-    if (this.hasOutput || this.sourceChars) this.finishDraft();
-    if (this.ws) {
-      try {
-        this.ws.onclose = null;
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
-
-    if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-      this.callbacks.onPhaseChange(
-        'error',
-        `Gemini Live 重连失败：${reason}`
-      );
-      return;
-    }
-
-    const delayMs = Math.min(8000, 1000 * Math.pow(2, this.reconnectAttempts));
-    this.reconnectAttempts += 1;
-    this.callbacks.onPhaseChange(
-      'reconnecting',
-      `连接中断，${Math.round(delayMs / 1000)}s 后重试（${this.reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS}）`
-    );
-
-    this.reconnectTimer = window.setTimeout(() => {
-      this.reconnectTimer = null;
-      this.connect().catch((err) => {
-        if (!this.stopped) {
-          this.scheduleReconnect(err instanceof Error ? err.message : String(err));
-        }
-      });
-    }, delayMs);
   }
 }

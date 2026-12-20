@@ -1,3 +1,4 @@
+import { addOption, byId } from '../shared/dom';
 import { allowModelHosts } from '../shared/endpoints';
 import type {
   BackgroundRequest,
@@ -8,6 +9,7 @@ import {
   INITIAL_SESSION_STATE,
   loadSettings,
   patchSettings,
+  STORAGE_KEY,
   validateSettingsForStart,
 } from '../shared/storage';
 import {
@@ -17,12 +19,7 @@ import {
   type EngineId,
   type SessionState,
 } from '../shared/types';
-
-function byId<T extends HTMLElement>(id: string): T {
-  const el = document.getElementById(id);
-  if (!el) throw new Error(`Missing element #${id}`);
-  return el as T;
-}
+import { errorMessage, isRestrictedPage, RESTRICTED_PAGE_ERROR } from '../shared/util';
 
 const ENGINE_LABELS: Record<EngineId, string> = {
   'gemini-live': 'Gemini Live · 原生语音',
@@ -68,7 +65,7 @@ const sourcePreview = byId<HTMLDivElement>('source-preview');
 
 let currentSettings: AppSettings | null = null;
 let currentState: SessionState = structuredClone(INITIAL_SESSION_STATE);
-let activeTabInfo: { id?: number; title?: string; url?: string } = {};
+let activeTab: chrome.tabs.Tab | undefined;
 let busy = false;
 let actionError = '';
 
@@ -76,20 +73,12 @@ function sendBg<T = unknown>(msg: BackgroundRequest): Promise<RuntimeResponse<T>
   return chrome.runtime.sendMessage(msg) as Promise<RuntimeResponse<T>>;
 }
 
-function populateLanguages(): void {
-  for (const item of SOURCE_LANGUAGES) {
-    const opt = document.createElement('option');
-    opt.value = item.code;
-    opt.textContent = item.label;
-    sourceLangSelect.appendChild(opt);
-  }
-  for (const item of TARGET_LANGUAGES) {
-    const opt = document.createElement('option');
-    opt.value = item.code;
-    opt.textContent = item.label;
-    targetLangSelect.appendChild(opt);
-  }
+function showError(message: string | null): void {
+  if (message) errorBanner.textContent = message;
+  errorBanner.classList.toggle('hidden', !message);
 }
+
+const percent = (value: number) => `${Math.round(value * 100)}%`;
 
 function renderSettings(settings: AppSettings): void {
   const active = currentState.tabId !== null;
@@ -101,13 +90,13 @@ function renderSettings(settings: AppSettings): void {
 
   autoDuckingCheckbox.checked = settings.audio.autoDucking;
   dubVolInput.value = String(settings.audio.dubVolume);
-  dubVolVal.textContent = `${Math.round(settings.audio.dubVolume * 100)}%`;
+  dubVolVal.textContent = percent(settings.audio.dubVolume);
 
   origVolInput.value = String(settings.audio.originalVolume);
-  origVolVal.textContent = `${Math.round(settings.audio.originalVolume * 100)}%`;
+  origVolVal.textContent = percent(settings.audio.originalVolume);
 
   duckVolInput.value = String(settings.audio.duckedOriginalVolume);
-  duckVolVal.textContent = `${Math.round(settings.audio.duckedOriginalVolume * 100)}%`;
+  duckVolVal.textContent = percent(settings.audio.duckedOriginalVolume);
 
   speechRateInput.value = String(settings.audio.speechRate);
   rateVal.textContent = `${settings.audio.speechRate.toFixed(2)}x`;
@@ -116,12 +105,8 @@ function renderSettings(settings: AppSettings): void {
   captureMutedCheckbox.checked = settings.audio.captureMutedVideo;
 
   const missingMsg = validateSettingsForStart(settings);
-  if (!active && missingMsg) {
-    missingKeyText.textContent = missingMsg;
-    missingKeyBanner.classList.remove('hidden');
-  } else {
-    missingKeyBanner.classList.add('hidden');
-  }
+  if (missingMsg) missingKeyText.textContent = missingMsg;
+  missingKeyBanner.classList.toggle('hidden', active || !missingMsg);
 }
 
 function renderState(state: SessionState): void {
@@ -154,8 +139,8 @@ function renderState(state: SessionState): void {
   captureSource.textContent = {
     tab: '标签页输入', video: '静音直采', detecting: '检测音轨中', unavailable: '直采无信号',
   }[state.captureSource] ?? '标签页输入';
-  inputMeter.style.width = `${Math.round(Math.min(1, state.inputLevel) * 100)}%`;
-  outputMeter.style.width = `${Math.round(Math.min(1, state.outputLevel) * 100)}%`;
+  inputMeter.style.width = percent(Math.min(1, state.inputLevel));
+  outputMeter.style.width = percent(Math.min(1, state.outputLevel));
   const parts = state.latencyDetail;
   latencyText.textContent = state.latencyMs === null ? '延迟 --'
     : `${parts ? '预计' : '响应'} ${(state.latencyMs / 1000).toFixed(2)}s`;
@@ -168,12 +153,7 @@ function renderState(state: SessionState): void {
   segmentsText.textContent = `已同传 ${state.segmentsTranslated} 句`;
   clearQueueBtn.disabled = !isActive;
 
-  if (actionError || state.errorMessage) {
-    errorBanner.textContent = actionError || state.errorMessage;
-    errorBanner.classList.remove('hidden');
-  } else {
-    errorBanner.classList.add('hidden');
-  }
+  showError(actionError || state.errorMessage);
 
   const fallback = state.captureSource === 'unavailable' && !state.errorMessage && !actionError;
   sourcePreview.classList.toggle('capture-hint', fallback);
@@ -199,19 +179,15 @@ function renderState(state: SessionState): void {
 }
 
 async function init(): Promise<void> {
-  populateLanguages();
+  for (const { code, label } of SOURCE_LANGUAGES) addOption(sourceLangSelect, code, label);
+  for (const { code, label } of TARGET_LANGUAGES) addOption(targetLangSelect, code, label);
   currentSettings = await loadSettings();
   renderSettings(currentSettings);
 
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab) {
-    activeTabInfo = { id: tab.id, title: tab.title, url: tab.url };
-  }
+  [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
   const resp = await sendBg<SessionState>({ type: 'BG_GET_STATE' });
-  if (resp?.ok && resp.data) {
-    renderState(resp.data);
-  }
+  if (resp?.ok && resp.data) renderState(resp.data);
 }
 
 function requestTabStreamIdSync(targetTabId?: number): Promise<string> {
@@ -233,83 +209,53 @@ function requestTabStreamIdSync(targetTabId?: number): Promise<string> {
   });
 }
 
+async function runToggle(action: () => Promise<RuntimeResponse<SessionState>>): Promise<void> {
+  busy = true;
+  renderState(currentState);
+  try {
+    const resp = await action();
+    if (!resp.ok) throw new Error(resp.error);
+    if (resp.data) renderState(resp.data);
+  } catch (err) {
+    actionError = errorMessage(err);
+  } finally {
+    busy = false;
+    renderState(currentState);
+  }
+}
+
 toggleBtn.addEventListener('click', () => {
   if (busy || !currentSettings) return;
   actionError = '';
-  errorBanner.classList.add('hidden');
+  showError(null);
 
-  if (currentState.tabId === null) {
-    const err = validateSettingsForStart(currentSettings);
-    if (err) {
-      errorBanner.textContent = err;
-      errorBanner.classList.remove('hidden');
-      return;
-    }
-
-    const tabUrl = activeTabInfo.url || '';
-    if (
-      tabUrl.startsWith('chrome://') ||
-      tabUrl.startsWith('edge://') ||
-      tabUrl.startsWith('chrome-extension://') ||
-      tabUrl.startsWith('about:')
-    ) {
-      errorBanner.textContent =
-        'Chrome 不允许捕获浏览器内置页面音频，请切换到普通视频网页（如 YouTube / B站 / 网课页面）。';
-      errorBanner.classList.remove('hidden');
-      return;
-    }
-
-    busy = true;
-    renderState(currentState);
-
-    // Request both permissions from the button gesture. No audio starts until both succeed.
-    Promise.all([requestTabStreamIdSync(activeTabInfo.id), allowModelHosts(currentSettings)])
-      .then(([streamId]) =>
-        sendBg<SessionState>({
-          type: 'BG_START_DUBBING',
-          tabId: activeTabInfo.id,
-          tabTitle: activeTabInfo.title,
-          streamId,
-        })
-      )
-      .then((resp) => {
-        if (!resp.ok) {
-          actionError = resp.error;
-        } else if (resp.data) {
-          renderState(resp.data);
-        }
-      })
-      .catch((err) => {
-        actionError = err instanceof Error ? err.message : String(err);
-      })
-      .finally(() => {
-        busy = false;
-        renderState(currentState);
-      });
+  if (currentState.tabId !== null) {
+    void runToggle(() => sendBg({ type: 'BG_STOP_DUBBING' }));
     return;
   }
 
-  busy = true;
-  renderState(currentState);
-  sendBg<SessionState>({ type: 'BG_STOP_DUBBING' })
-    .then((resp) => {
-      if (!resp.ok) throw new Error(resp.error);
-      if (resp.data) renderState(resp.data);
-    })
-    .catch((err) => { actionError = err instanceof Error ? err.message : String(err); })
-    .finally(() => {
-      busy = false;
-      renderState(currentState);
-    });
+  const settings = currentSettings;
+  const problem = validateSettingsForStart(settings) ??
+    (isRestrictedPage(activeTab?.url) ? RESTRICTED_PAGE_ERROR : null);
+  if (problem) {
+    showError(problem);
+    return;
+  }
+
+  void runToggle(async () => {
+    // Request both permissions from the button gesture. No audio starts until both succeed.
+    const [streamId] = await Promise.all([
+      requestTabStreamIdSync(activeTab?.id), allowModelHosts(settings),
+    ]);
+    return sendBg({ type: 'BG_START_DUBBING', tabId: activeTab?.id, streamId });
+  });
 });
 
 clearQueueBtn.addEventListener('click', () => {
   void sendBg({ type: 'BG_CLEAR_QUEUE' });
 });
 
-const openOptions = () => {
-  void sendBg({ type: 'BG_OPEN_OPTIONS' });
-};
+const openOptions = () => void chrome.runtime.openOptionsPage();
 openOptionsBtn.addEventListener('click', openOptions);
 bannerConfigBtn.addEventListener('click', openOptions);
 
@@ -319,76 +265,43 @@ engineSelect.addEventListener('change', async () => {
   renderSettings(currentSettings);
 });
 
-sourceLangSelect.addEventListener('change', async () => {
-  const sourceLanguage = sourceLangSelect.value;
+async function patchTranslation(patch: Partial<AppSettings['translation']>): Promise<void> {
   currentSettings = await patchSettings((cur) => ({
     ...cur,
-    translation: { ...cur.translation, sourceLanguage },
+    translation: { ...cur.translation, ...patch },
   }));
-});
+}
+sourceLangSelect.addEventListener('change', () =>
+  patchTranslation({ sourceLanguage: sourceLangSelect.value }));
+targetLangSelect.addEventListener('change', () =>
+  patchTranslation({ targetLanguage: targetLangSelect.value }));
+showOverlayCheckbox.addEventListener('change', () =>
+  patchTranslation({ showOverlay: showOverlayCheckbox.checked }));
 
-targetLangSelect.addEventListener('change', async () => {
-  const targetLanguage = targetLangSelect.value;
-  currentSettings = await patchSettings((cur) => ({
-    ...cur,
-    translation: { ...cur.translation, targetLanguage },
-  }));
-});
-
-showOverlayCheckbox.addEventListener('change', async () => {
-  const showOverlay = showOverlayCheckbox.checked;
-  currentSettings = await patchSettings((cur) => ({
-    ...cur,
-    translation: { ...cur.translation, showOverlay },
-  }));
-});
-
-function bindAudioLiveControl(
-  input: HTMLInputElement,
-  onRead: () => Partial<AppSettings['audio']>
-): void {
-  const handler = () => {
-    const patch = onRead();
+function bindAudioLiveControl(input: HTMLInputElement, key: keyof AppSettings['audio']): void {
+  input.addEventListener('input', () => {
+    const patch = { [key]: input.type === 'checkbox' ? input.checked : Number(input.value) };
     if (currentSettings) {
-      currentSettings = {
-        ...currentSettings,
-        audio: { ...currentSettings.audio, ...patch },
-      };
+      currentSettings = { ...currentSettings, audio: { ...currentSettings.audio, ...patch } };
       renderSettings(currentSettings);
     }
     void sendBg({ type: 'BG_UPDATE_AUDIO_CONFIG', audio: patch });
-  };
-  input.addEventListener('input', handler);
+  });
 }
-
-bindAudioLiveControl(captureMutedCheckbox, () => ({
-  captureMutedVideo: captureMutedCheckbox.checked,
-}));
-bindAudioLiveControl(autoDuckingCheckbox, () => ({
-  autoDucking: autoDuckingCheckbox.checked,
-}));
-bindAudioLiveControl(dubVolInput, () => ({
-  dubVolume: Number(dubVolInput.value),
-}));
-bindAudioLiveControl(origVolInput, () => ({
-  originalVolume: Number(origVolInput.value),
-}));
-bindAudioLiveControl(duckVolInput, () => ({
-  duckedOriginalVolume: Number(duckVolInput.value),
-}));
-bindAudioLiveControl(speechRateInput, () => ({
-  speechRate: Number(speechRateInput.value),
-}));
+bindAudioLiveControl(captureMutedCheckbox, 'captureMutedVideo');
+bindAudioLiveControl(autoDuckingCheckbox, 'autoDucking');
+bindAudioLiveControl(dubVolInput, 'dubVolume');
+bindAudioLiveControl(origVolInput, 'originalVolume');
+bindAudioLiveControl(duckVolInput, 'duckedOriginalVolume');
+bindAudioLiveControl(speechRateInput, 'speechRate');
 
 chrome.runtime.onMessage.addListener((message: OffscreenEvent) => {
-  if (message?.type === 'OFFSCREEN_STATE_UPDATE') {
-    renderState(message.state);
-  }
+  if (message?.type === 'OFFSCREEN_STATE_UPDATE') renderState(message.state);
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.voxbridge_settings_v1?.newValue) {
-    currentSettings = changes.voxbridge_settings_v1.newValue as AppSettings;
+  if (area === 'local' && changes[STORAGE_KEY]?.newValue) {
+    currentSettings = changes[STORAGE_KEY].newValue as AppSettings;
     renderSettings(currentSettings);
   }
 });

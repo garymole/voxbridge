@@ -102,12 +102,13 @@ export interface AppSettings {
   translation: TranslationConfig;
 }
 
-export interface TranscriptEntry {
-  id: string;
-  timestamp: number;
-  sourceText: string;
-  translatedText: string;
-}
+// The settings section that belongs to each engine.
+export const ENGINE_SETTINGS = {
+  'gemini-live': 'geminiLive',
+  'openai-realtime': 'openaiRealtime',
+  'openrouter-audio': 'openrouterAudio',
+  'openai-pipeline': 'openaiPipeline',
+} as const satisfies Record<EngineId, keyof AppSettings>;
 
 export interface SegmentLatency {
   captureMs: number;
@@ -121,7 +122,6 @@ export interface SessionState {
   captureSource: CaptureSource;
   phase: SessionPhase;
   tabId: number | null;
-  tabTitle: string;
   engine: EngineId;
   sourceLanguage: string;
   targetLanguage: string;
@@ -135,9 +135,7 @@ export interface SessionState {
   statusDetail: string;
   lastSourceText: string;
   lastTranslatedText: string;
-  history: TranscriptEntry[];
   errorMessage: string | null;
-  startedAt: number | null;
   segmentsTranslated: number;
 }
 

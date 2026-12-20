@@ -1,5 +1,6 @@
 import { VadSegmenter, type VadSegment } from '../audio/vad';
 import type { OpenRouterAudioConfig, SegmentLatency } from '../shared/types';
+import { errorMessage } from '../shared/util';
 import type { TranslationEngine, TranslationEngineCallbacks } from './types';
 
 type VadSettings = Pick<OpenRouterAudioConfig,
@@ -45,7 +46,6 @@ export abstract class SegmentedEngine implements TranslationEngine {
       silenceMs: config.vadSilenceMs,
       minSpeechMs: config.vadMinSpeechMs,
       maxSegmentMs: config.vadMaxSegmentMs,
-      preRollMs: 300,
     });
   }
 
@@ -97,25 +97,25 @@ export abstract class SegmentedEngine implements TranslationEngine {
       if (this.active[0] === job) job.release();
       // Free the slot even if a transport ignores cancellation or never closes its body.
       job.timer = setTimeout(() => {
-        this.finish(job, new Error(`请求超过 ${this.timeoutMs / 1000} 秒，已跳过该片段`));
+        this.finish(job, `请求超过 ${this.timeoutMs / 1000} 秒，已跳过该片段`);
       }, this.timeoutMs);
       this.processSegment(job).then(
         () => this.finish(job),
-        (err) => this.finish(job, err instanceof Error ? err : new Error(String(err)))
+        (err) => this.finish(job, errorMessage(err))
       );
     }
   }
 
-  private finish(job: Job, error?: Error): void {
+  private finish(job: Job, error?: string): void {
     const index = this.active.indexOf(job);
     if (index < 0) return; // Cleared, timed out, or stopped.
     clearTimeout(job.timer);
     this.active.splice(index, 1);
-    if (error) {
+    if (error !== undefined) {
       job.controller.abort();
       if (index === 0) this.callbacks.onDiscardDraft?.();
       this.callbacks.onStatusDetail?.('');
-      this.callbacks.onPhaseChange('error', `${this.label}：${error.message}`);
+      this.callbacks.onPhaseChange('error', `${this.label}：${error}`);
     }
     job.release();
     this.active[0]?.release();

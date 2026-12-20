@@ -1,4 +1,14 @@
-import type { AppSettings, OpenAIPipelineConfig } from './types';
+import { ENGINE_SETTINGS, type AppSettings, type OpenAIPipelineConfig } from './types';
+
+type PipelineStage = 'asr' | 'llm' | 'tts';
+
+export function trimBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, '');
+}
+
+export function webSocketBase(url: string): string {
+  return trimBaseUrl(url).replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+}
 
 export function originOf(value: string): string {
   try {
@@ -10,25 +20,23 @@ export function originOf(value: string): string {
   }
 }
 
-export function pipelineKey(config: OpenAIPipelineConfig, stage: 'asr' | 'llm' | 'tts'): string {
+export function pipelineBaseUrl(config: OpenAIPipelineConfig, stage: PipelineStage): string {
+  return config[`${stage}BaseUrl`] || config.baseUrl;
+}
+
+export function pipelineKey(config: OpenAIPipelineConfig, stage: PipelineStage): string {
   const explicit = config[`${stage}ApiKey`].trim();
   if (explicit) return explicit;
-  const destination = config[`${stage}BaseUrl`] || config.baseUrl;
-  const origin = originOf(destination);
+  const origin = originOf(pipelineBaseUrl(config, stage));
   return origin && origin === originOf(config.baseUrl) ? config.apiKey.trim() : '';
 }
 
 export function modelHosts(settings: AppSettings): string[] {
-  const p = settings.openaiPipeline;
-  let urls: string[];
-  switch (settings.engine) {
-    case 'openrouter-audio': urls = [settings.openrouterAudio.baseUrl]; break;
-    case 'gemini-live': urls = [settings.geminiLive.baseUrl]; break;
-    case 'openai-realtime': urls = [settings.openaiRealtime.baseUrl]; break;
-    case 'openai-pipeline':
-      urls = [p.asrBaseUrl || p.baseUrl, p.llmBaseUrl || p.baseUrl];
-      if (p.ttsProvider === 'openai-api') urls.push(p.ttsBaseUrl || p.baseUrl);
-      break;
+  let urls = [settings[ENGINE_SETTINGS[settings.engine]].baseUrl];
+  if (settings.engine === 'openai-pipeline') {
+    const p = settings.openaiPipeline;
+    urls = [pipelineBaseUrl(p, 'asr'), pipelineBaseUrl(p, 'llm')];
+    if (p.ttsProvider === 'openai-api') urls.push(pipelineBaseUrl(p, 'tts'));
   }
   return [...new Set(urls.map((url) => {
     if (!originOf(url)) throw new Error('请检查所选模型的 Base URL');

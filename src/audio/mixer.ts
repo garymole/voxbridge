@@ -1,4 +1,10 @@
 import { int16ToFloat32, rmsToMeterLevel } from './pcm';
+import {
+  clampStretchRate,
+  isUnityRate,
+  StreamingTimeStretcher,
+  timeStretchAudio,
+} from './time-stretch';
 import type { AudioMixerConfig } from '../shared/types';
 
 export interface AudioMixerCallbacks {
@@ -42,6 +48,9 @@ export class DubbingAudioMixer {
   private nextPlayTime = 0;
   private lastEnqueueAt = -Infinity;
   private activeSources = new Set<AudioBufferSourceNode>();
+  private pcmStretcher: StreamingTimeStretcher | null = null;
+  private pcmFlushTimer: number | null = null;
+  private lastPcmRate = 1;
   private browserSpeechActive = false;
   private queueVersion = 0;
   private isDubbing = false;
@@ -191,21 +200,52 @@ export class DubbingAudioMixer {
 
   /**
    * Queues a raw little-endian 16-bit mono PCM chunk (e.g., 24kHz from Gemini/OpenAI Realtime)
-   * onto the gapless Web Audio timeline.
+   * onto the gapless Web Audio timeline with pitch-preserving time-stretching.
    */
   enqueuePcm16(pcm: Int16Array, sampleRate: number): number | void {
     if (!this.audioCtx || !this.dubGain || this.disposed || pcm.length === 0) {
       return;
     }
 
+    this.cancelPcmFlushTimer();
+    const now = this.audioCtx.currentTime;
+    this.handleTurnArrival(now);
+
+    if (this.pcmStretcher && this.pcmStretcher.sampleRate !== sampleRate) {
+      this.flushPcmStretcher();
+      this.pcmStretcher = null;
+    }
+
+    const startAt = this.computeStartAt(now);
+    const effectiveRate = this.computeEffectiveRate(startAt - now);
     const floatData = int16ToFloat32(pcm);
-    const buffer = this.audioCtx.createBuffer(1, floatData.length, sampleRate);
-    buffer.getChannelData(0).set(floatData);
-    return this.scheduleAudioBuffer(buffer);
+
+    if (isUnityRate(effectiveRate)) {
+      if (this.pcmStretcher?.hasPending()) {
+        this.flushPcmStretcher();
+      }
+      const playAt = this.computeStartAt(now);
+      this.scheduleFloatChannels([floatData], sampleRate, playAt);
+      return Math.round((playAt - now) * 1000);
+    }
+
+    if (!this.pcmStretcher) {
+      this.pcmStretcher = new StreamingTimeStretcher(sampleRate, 1);
+    }
+    this.lastPcmRate = effectiveRate;
+    const [stretched] = this.pcmStretcher.process([floatData], effectiveRate);
+    if (stretched && stretched.length > 0) {
+      this.scheduleFloatChannels([stretched], sampleRate, startAt);
+    }
+    if (this.pcmStretcher.hasPending()) {
+      this.schedulePcmFlush();
+    }
+    return Math.round((startAt - now) * 1000);
   }
 
   /**
-   * Decodes and queues an encoded audio payload (MP3/WAV/Opus from OpenAI TTS).
+   * Decodes and queues an encoded audio payload (MP3/WAV/Opus from OpenAI TTS)
+   * with pitch-preserving time-stretching.
    */
   async enqueueEncodedAudio(encoded: ArrayBuffer, signal: AbortSignal): Promise<number> {
     if (!this.audioCtx || !this.dubGain || this.disposed) throw new Error('音频引擎未就绪');
@@ -214,7 +254,31 @@ export class DubbingAudioMixer {
     signal.throwIfAborted();
     if (version !== this.queueVersion || this.disposed) throw new DOMException('已清空', 'AbortError');
     if (!decoded.getChannelData(0).some((value) => value !== 0)) throw new Error('语音合成返回静音');
-    return this.scheduleAudioBuffer(decoded);
+
+    this.cancelPcmFlushTimer();
+    const now = this.audioCtx.currentTime;
+    this.handleTurnArrival(now);
+    if (this.pcmStretcher?.hasPending()) {
+      this.flushPcmStretcher();
+    }
+
+    const startAt = this.computeStartAt(now);
+    const effectiveRate = this.computeEffectiveRate(startAt - now);
+
+    if (isUnityRate(effectiveRate)) {
+      this.scheduleReadyBuffer(decoded, startAt);
+      return Math.round((startAt - now) * 1000);
+    }
+
+    const numChannels = decoded.numberOfChannels || 1;
+    const channels = Array.from({ length: numChannels }, (_, c) =>
+      decoded.getChannelData(c)
+    );
+    const stretched = timeStretchAudio(channels, decoded.sampleRate, effectiveRate);
+    if ((stretched[0]?.length ?? 0) > 0) {
+      this.scheduleFloatChannels(stretched, decoded.sampleRate, startAt);
+    }
+    return Math.round((startAt - now) * 1000);
   }
 
   // Wait for actual speech onset so blocked/failed voices do not count as success.
@@ -267,6 +331,8 @@ export class DubbingAudioMixer {
 
   clearQueue(): void {
     this.queueVersion++;
+    this.cancelPcmFlushTimer();
+    this.pcmStretcher?.reset();
     for (const source of this.activeSources) {
       try {
         source.stop();
@@ -291,6 +357,7 @@ export class DubbingAudioMixer {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.clearQueue();
+    this.pcmStretcher = null;
 
     if (this.telemetryTimer !== null) {
       clearInterval(this.telemetryTimer);
@@ -343,37 +410,91 @@ export class DubbingAudioMixer {
     }
   }
 
-  private scheduleAudioBuffer(buffer: AudioBuffer): number {
-    if (!this.audioCtx || !this.dubGain) throw new Error('音频引擎未就绪');
-
-    const now = this.audioCtx.currentTime;
+  private handleTurnArrival(now: number): void {
     const queuedSec = Math.max(0, this.nextPlayTime - now);
-
     // Skip ahead only when a new turn arrives far behind the video. Engines deliver a
     // long turn in one burst, so its own length must never discard its beginning.
     const startsTurn = now - this.lastEnqueueAt > TURN_GAP_SEC;
     this.lastEnqueueAt = now;
     if (startsTurn && queuedSec > MAX_BACKLOG_SEC) {
       this.clearQueue();
+    } else if (startsTurn && this.pcmStretcher?.hasPending()) {
+      this.flushPcmStretcher();
     }
+  }
 
-    const startAt =
-      this.nextPlayTime <= now + 0.01 ? now + 0.06 : this.nextPlayTime;
+  private computeStartAt(now: number): number {
+    return this.nextPlayTime <= now + 0.01 ? now + 0.06 : this.nextPlayTime;
+  }
 
-    // Gentle adaptive catch-up speed when dubbing falls >3s behind live video
-    let effectiveRate = this.config.speechRate;
+  private computeEffectiveRate(backlogSec: number): number {
+    let effectiveRate = clampStretchRate(this.config.speechRate);
     if (this.config.autoCatchUp) {
-      const backlog = Math.max(0, startAt - now);
+      const backlog = Math.max(0, backlogSec);
       if (backlog > 5.5) {
         effectiveRate = Math.max(effectiveRate, Math.min(1.4, effectiveRate + 0.22));
       } else if (backlog > 3.0) {
         effectiveRate = Math.max(effectiveRate, Math.min(1.28, effectiveRate + 0.12));
       }
     }
+    return clampStretchRate(effectiveRate);
+  }
+
+  private cancelPcmFlushTimer(): void {
+    if (this.pcmFlushTimer !== null) {
+      clearTimeout(this.pcmFlushTimer);
+      this.pcmFlushTimer = null;
+    }
+  }
+
+  private schedulePcmFlush(): void {
+    this.cancelPcmFlushTimer();
+    if (!this.audioCtx || this.disposed || !this.pcmStretcher?.hasPending()) return;
+    // Flush the lookahead tail before queued audio finishes, while tolerating
+    // brief network jitter between consecutive streaming chunks.
+    const leadMs = Math.max(0, (this.nextPlayTime - this.audioCtx.currentTime) * 1000);
+    const delayMs = Math.max(25, Math.min(180, Math.round(leadMs - 30)));
+    this.pcmFlushTimer = window.setTimeout(() => {
+      this.pcmFlushTimer = null;
+      this.flushPcmStretcher();
+    }, delayMs);
+  }
+
+  private flushPcmStretcher(): void {
+    this.cancelPcmFlushTimer();
+    if (!this.audioCtx || !this.dubGain || this.disposed || !this.pcmStretcher?.hasPending()) {
+      return;
+    }
+    const sampleRate = this.pcmStretcher.sampleRate;
+    const [tail] = this.pcmStretcher.flush(this.lastPcmRate);
+    if (!tail || tail.length === 0) return;
+
+    const now = this.audioCtx.currentTime;
+    const startAt = this.nextPlayTime > now ? this.nextPlayTime : now + 0.02;
+    this.scheduleFloatChannels([tail], sampleRate, startAt);
+  }
+
+  private scheduleFloatChannels(
+    channels: Float32Array[],
+    sampleRate: number,
+    startAt: number
+  ): void {
+    if (!this.audioCtx) throw new Error('音频引擎未就绪');
+    const length = channels[0]?.length ?? 0;
+    if (length === 0) return;
+    const buffer = this.audioCtx.createBuffer(channels.length, length, sampleRate);
+    for (let c = 0; c < channels.length; c++) {
+      buffer.getChannelData(c).set(channels[c]!);
+    }
+    this.scheduleReadyBuffer(buffer, startAt);
+  }
+
+  private scheduleReadyBuffer(buffer: AudioBuffer, startAt: number): void {
+    if (!this.audioCtx || !this.dubGain) throw new Error('音频引擎未就绪');
 
     const source = this.audioCtx.createBufferSource();
     source.buffer = buffer;
-    source.playbackRate.value = effectiveRate;
+    source.playbackRate.value = 1;
     source.connect(this.dubGain);
 
     this.activeSources.add(source);
@@ -384,9 +505,8 @@ export class DubbingAudioMixer {
     };
 
     source.start(startAt);
-    this.nextPlayTime = startAt + buffer.duration / effectiveRate;
+    this.nextPlayTime = startAt + buffer.duration;
     this.refreshDubbingState();
-    return Math.round((startAt - now) * 1000);
   }
 
   private refreshDubbingState(immediateRelease = false): void {
